@@ -1633,7 +1633,9 @@
         title: opts.title || '',
         subtitle: opts.subtitle || '',
         step: opts.step || null,
+        pageSize: 20,
         idx: 0,
+        scrollTop: 0,
         answers: new Map(),
         revealed: new Set(),
         seen: new Set(),
@@ -1671,120 +1673,188 @@
     speak(w.w);
   }
 
-  function paintTask() {
-    var t = App.task;
-    if (!t) return;
+  function taskPageInfo(t) {
+    var size = t.pageSize || 20;
+    var pages = Math.max(1, Math.ceil(t.ids.length / size));
+    var page = Math.min(pages - 1, Math.max(0, Math.floor(t.idx / size)));
+    return { size: size, page: page, pages: pages, start: page * size, end: Math.min(t.ids.length, page * size + size) };
+  }
 
-    var w = currentWord() || { no: 0, w: '', p: '', e: '', imp: false };
-    var wLen = (w.w || '').length;
-    var wordCls = wLen > 22 ? 'len-xl' : wLen > 15 ? 'len-l' : wLen > 10 ? 'len-m' : '';
-    var total = t.ids.length;
-    var answered = t.answers.get(w.no);
-    var isRecite = t.mode === 'recite';
-    var showMeaning = isRecite || !!answered || t.revealed.has(w.no);
-    var allDone = t.answers.size === total;
+  function taskRowHtml(t, no, i, isRecite) {
+    var w = WORD_MAP.get(no) || { w: '', p: '', e: '', imp: false };
+    var a = t.answers.get(no);
+    var active = i === t.idx;
+    var shown = isRecite || !!a || t.revealed.has(no);
+    var cls = 'wl-row' + (active ? ' is-active' : '') + (a === 1 ? ' is-pass' : a === 2 ? ' is-fail' : '');
+    var status = isRecite
+      ? (active ? '<span class="wl-status now">在读</span>' : '<span class="wl-status"></span>')
+      : a === 1
+        ? '<span class="wl-status pass">会</span>'
+        : a === 2
+          ? '<span class="wl-status fail">不会</span>'
+          : active
+            ? '<span class="wl-status now">当前</span>'
+            : '<span class="wl-status none">未答</span>';
 
-    t.seen.add(w.no);
+    return '<div class="' + cls + '" data-task="select" data-idx="' + i + '" role="button" tabindex="-1" aria-current="' + (active ? 'true' : 'false') + '">' +
+      '<span class="wl-no">' + pad2(i + 1) + '</span>' +
+      '<div class="wl-main">' +
+        '<div class="wl-line">' +
+          '<span class="wl-word">' + esc(w.w) + '</span>' +
+          (w.p ? '<span class="wl-phon">' + esc(w.p) + '</span>' : '') +
+          (w.imp ? '<span class="wl-imp">重点</span>' : '') +
+        '</div>' +
+        '<div class="wl-meaning' + (shown ? '' : ' is-blank') + '">' +
+          (shown ? esc(w.e || '（无释义）') : '释义已隐藏') +
+        '</div>' +
+      '</div>' +
+      status +
+    '</div>';
+  }
 
-    var progress = isRecite
-      ? (total ? t.seen.size / total * 100 : 0)
-      : (total ? t.answers.size / total * 100 : 0);
+  function taskBarInner(t, isRecite) {
+    var w = currentWord() || { no: 0, w: '', p: '', e: '' };
+    var a = t.answers.get(w.no);
+    var shown = isRecite || !!a || t.revealed.has(w.no);
+    var actions = '';
 
+    if (isRecite) {
+      actions =
+        '<button type="button" class="btn btn-ghost btn-sm" data-task="speak">' +
+          '<svg class="ic"><use href="#i-sound"></use></svg>朗读</button>' +
+        '<button type="button" class="btn btn-primary" data-task="finish">完成背诵</button>';
+    } else {
+      if (!a) {
+        actions += '<button type="button" class="btn btn-ghost btn-sm" data-task="reveal">' +
+          (shown ? '隐藏释义' : '显示释义') + '</button>';
+      }
+      actions +=
+        '<button type="button" class="btn btn-pass btn-sm" data-task="grade" data-value="1">' +
+          '<svg class="ic"><use href="#i-check"></use></svg>会 <span class="kbd">Y</span></button>' +
+        '<button type="button" class="btn btn-fail btn-sm" data-task="grade" data-value="2">' +
+          '<svg class="ic"><use href="#i-x"></use></svg>不会 <span class="kbd">N</span></button>';
+    }
+
+    return '<div class="task-bar-current">' +
+        '<span class="bar-label">当前</span>' +
+        '<strong title="' + esc(w.w) + '">' + esc(w.w) + '</strong>' +
+        (w.p ? '<span class="bar-phon">' + esc(w.p) + '</span>' : '') +
+        (!isRecite
+          ? '<button type="button" class="bar-speak" data-task="speak" aria-label="朗读单词" title="朗读">' +
+              '<svg class="ic"><use href="#i-sound"></use></svg></button>'
+          : '') +
+        (a === 1 ? '<span class="bar-flag pass">已答 · 会</span>' : '') +
+        (a === 2 ? '<span class="bar-flag fail">已答 · 不会</span>' : '') +
+      '</div>' +
+      '<div class="task-bar-actions">' + actions + '</div>';
+  }
+
+  function pagerHtml(info, isRecite, allDone) {
+    return '<span class="task-pager">' +
+        '<button type="button" class="pager-btn" data-task="page-prev" aria-label="上一页"' + (info.page <= 0 ? ' disabled' : '') + '>' +
+          '<svg class="ic"><use href="#i-arrow" style="transform:rotate(180deg);transform-origin:center"></use></svg></button>' +
+        '<span class="pager-label">' + (info.page + 1) + ' / ' + info.pages + ' 页</span>' +
+        '<button type="button" class="pager-btn" data-task="page-next" aria-label="下一页"' + (info.page >= info.pages - 1 ? ' disabled' : '') + '>' +
+          '<svg class="ic"><use href="#i-arrow"></use></svg></button>' +
+      '</span>' +
+      '<button type="button" class="btn ' + (allDone && !isRecite ? 'btn-primary' : 'btn-ghost') + ' btn-sm" data-task="finish">完成</button>';
+  }
+
+  function taskShellHtml(t, isRecite) {
     var rail = '';
     if (t.step) {
       rail = '<div class="task-stepbar" aria-hidden="true">';
-      for (var i = 1; i <= t.step.total; i++) {
-        rail += '<i class="' + (i < t.step.i ? 'done' : i === t.step.i ? 'now' : '') + '"></i>';
+      for (var k = 1; k <= t.step.total; k++) {
+        rail += '<i class="' + (k < t.step.i ? 'done' : k === t.step.i ? 'now' : '') + '"></i>';
       }
       rail += '</div>';
     }
 
-    var cardTop =
-      '<div class="card-top">' +
-        '<span class="card-no">NO. ' + w.no + ' · ' + (t.idx + 1) + ' / ' + total + '</span>' +
-        '<span class="card-flags">' +
-          (w.imp ? '<span class="badge badge-recite">重点</span>' : '') +
-          (answered === 1 ? '<span class="answer-chip pass"><svg class="ic"><use href="#i-check"></use></svg>会</span>' : '') +
-          (answered === 2 ? '<span class="answer-chip fail"><svg class="ic"><use href="#i-x"></use></svg>不会</span>' : '') +
-          '<button type="button" class="speak-btn" data-task="speak" aria-label="朗读单词" title="朗读">' +
-            '<svg class="ic"><use href="#i-sound"></use></svg></button>' +
-        '</span>' +
-      '</div>';
+    var foot = isRecite
+      ? '<span><span class="kbd">↑</span> <span class="kbd">↓</span> 选词</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻页</span><span><span class="kbd">Enter</span> 完成</span><span><span class="kbd">Esc</span> 退出</span>'
+      : '<span><span class="kbd">↑</span> <span class="kbd">↓</span> 选词</span><span><span class="kbd">Y</span> 会</span><span><span class="kbd">N</span> 不会</span><span><span class="kbd">空格</span> 释义</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻页</span><span><span class="kbd">Esc</span> 退出</span>';
 
-    var meaningZone = showMeaning
-      ? '<div class="meaning-zone"><p class="meaning">' + esc(w.e || '（无释义）') + '</p></div>'
-      : '<div class="meaning-zone"><button type="button" class="reveal-btn" data-task="reveal">' +
-          '显示释义 <span class="kbd">空格</span></button></div>';
+    return '<div class="task-layer" role="dialog" aria-modal="true" aria-label="' + esc(t.title) + '">' +
+      '<div class="task-top">' +
+        '<button type="button" class="icon-btn" data-task="exit" aria-label="退出本轮">' +
+          '<svg class="ic"><use href="#i-x"></use></svg></button>' +
+        '<div class="task-title">' + esc(t.title) + '<span class="sub">' + esc(t.subtitle) + '</span></div>' +
+        rail +
+        '<button type="button" class="icon-btn" data-task="list" aria-label="打开词表">' +
+          '<svg class="ic"><use href="#i-list"></use></svg></button>' +
+      '</div>' +
+      '<div class="task-progress"><i style="width:0%"></i></div>' +
+      '<div class="task-meta"><span class="task-meta-left"></span><span class="task-meta-right"></span></div>' +
+      '<div class="task-scroll"><div class="word-list"></div></div>' +
+      '<div class="task-bar"></div>' +
+      '<div class="task-foot">' + foot + '</div>' +
+    '</div>' +
+    '<div class="task-sheet-slot"></div>';
+  }
 
-    var actions;
-    if (isRecite) {
-      actions =
-        '<div class="recite-row">' +
-          '<button type="button" class="icon-btn" data-task="prev" aria-label="上一个词"><svg class="ic"><use href="#i-arrow" style="transform:rotate(180deg);transform-origin:center"></use></svg></button>' +
-          '<button type="button" class="btn btn-primary btn-lg" data-task="finish">完成背诵</button>' +
-          '<button type="button" class="icon-btn" data-task="next" aria-label="下一个词"><svg class="ic"><use href="#i-arrow"></use></svg></button>' +
-        '</div>' +
-        '<p class="recite-hint">看懂拼写和释义就行，下一轮会合上释义测试。</p>';
-    } else {
-      actions =
-        (allDone ? '<button type="button" class="btn btn-primary btn-lg finish-all" data-task="finish">' +
-          '<svg class="ic"><use href="#i-check"></use></svg>完成本轮 · ' + total + ' 词已作答</button>' : '') +
-        '<div class="grade-row">' +
-          '<button type="button" class="grade-btn pass ' + (answered === 1 ? 'is-chosen' : '') + '" data-task="grade" data-value="1">' +
-            '<svg class="ic"><use href="#i-check"></use></svg>会 <small>Y</small></button>' +
-          '<button type="button" class="grade-btn fail ' + (answered === 2 ? 'is-chosen' : '') + '" data-task="grade" data-value="2">' +
-            '<svg class="ic"><use href="#i-x"></use></svg>不会 <small>N</small></button>' +
-        '</div>';
-    }
+  function paintTask() {
+    var t = App.task;
+    if (!t) return;
 
-    var layerHtml =
-      '<div class="task-layer" role="dialog" aria-modal="true" aria-label="' + esc(t.title) + '">' +
-        '<div class="task-top">' +
-          '<button type="button" class="icon-btn" data-task="exit" aria-label="退出本轮">' +
-            '<svg class="ic"><use href="#i-x"></use></svg></button>' +
-          '<div class="task-title">' + esc(t.title) + '<span class="sub">' + esc(t.subtitle) + '</span></div>' +
-          rail +
-          '<button type="button" class="icon-btn" data-task="list" aria-label="打开词表">' +
-            '<svg class="ic"><use href="#i-list"></use></svg></button>' +
-        '</div>' +
-        '<div class="task-progress"><i style="width:' + progress.toFixed(1) + '%"></i></div>' +
-        '<div class="task-meta">' +
-          '<span>' + (isRecite ? '已看 ' + t.seen.size : '已答 ' + t.answers.size) + ' / ' + total + ' 词' +
-            (t.step ? ' · 第 ' + t.step.i + '/' + t.step.total + ' 步' : '') + '</span>' +
-          '<span style="display:flex;align-items:center;gap:6px">' +
-            '<button type="button" class="icon-btn" style="width:30px;height:30px" data-task="prev" aria-label="上一个">' +
-              '<svg class="ic" style="width:14px;height:14px;transform:rotate(180deg)"><use href="#i-arrow"></use></svg></button>' +
-            '<button type="button" class="icon-btn" style="width:30px;height:30px" data-task="next" aria-label="下一个">' +
-              '<svg class="ic" style="width:14px;height:14px"><use href="#i-arrow"></use></svg></button>' +
-          '</span>' +
-        '</div>' +
-        '<div class="task-stage">' +
-          '<article class="word-card">' +
-            cardTop +
-            '<h2 class="word ' + wordCls + '">' + esc(w.w) + '</h2>' +
-            (w.p ? '<p class="phonetic">' + esc(w.p) + '</p>' : '') +
-            meaningZone +
-          '</article>' +
-          actions +
-        '</div>' +
-        '<div class="task-foot">' +
-          (isRecite
-            ? '<span><span class="kbd">←</span> <span class="kbd">→</span> 翻词</span><span><span class="kbd">Enter</span> 完成</span><span><span class="kbd">Esc</span> 退出</span>'
-            : '<span><span class="kbd">Y</span> 会</span><span><span class="kbd">N</span> 不会</span><span><span class="kbd">空格</span> 释义</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻词</span><span><span class="kbd">Esc</span> 退出</span>') +
-        '</div>' +
-        (t.listOpen ? sheetHtml(t) : '') +
-      '</div>';
-
+    var total = t.ids.length;
+    var isRecite = t.mode === 'recite';
+    var info = taskPageInfo(t);
+    var allDone = t.answers.size === total;
     var layer = document.getElementById('task-layer');
-    if (!layer) {
+
+    if (!layer || !layer.querySelector('.task-layer')) {
+      if (layer) layer.remove();
       layer = document.createElement('div');
       layer.id = 'task-layer';
+      layer.innerHTML = taskShellHtml(t, isRecite);
       document.body.appendChild(layer);
     }
-    layer.innerHTML = layerHtml;
 
+    var scrollEl = layer.querySelector('.task-scroll');
+    var keepScroll = scrollEl ? scrollEl.scrollTop : (t.scrollTop || 0);
+
+    var rows = '';
+    for (var i = info.start; i < info.end; i++) {
+      var no = t.ids[i];
+      if (isRecite) t.seen.add(no);
+      rows += taskRowHtml(t, no, i, isRecite);
+    }
+
+    var list = layer.querySelector('.word-list');
+    if (list) list.innerHTML = rows;
+
+    var progress = total
+      ? (isRecite ? t.seen.size / total * 100 : t.answers.size / total * 100)
+      : 0;
     var bar = layer.querySelector('.task-progress i');
     if (bar) bar.style.width = progress.toFixed(1) + '%';
+
+    var metaLeft = layer.querySelector('.task-meta-left');
+    if (metaLeft) {
+      metaLeft.textContent = (isRecite ? '已看 ' : '已答 ') +
+        (isRecite ? t.seen.size : t.answers.size) + ' / ' + total + ' 词' +
+        (t.step ? ' · 第 ' + t.step.i + '/' + t.step.total + ' 步' : '');
+    }
+    var metaRight = layer.querySelector('.task-meta-right');
+    if (metaRight) metaRight.innerHTML = pagerHtml(info, isRecite, allDone);
+
+    var barEl = layer.querySelector('.task-bar');
+    if (barEl) barEl.innerHTML = taskBarInner(t, isRecite);
+
+    var sheetSlot = layer.querySelector('.task-sheet-slot');
+    if (sheetSlot) sheetSlot.innerHTML = t.listOpen ? sheetHtml(t) : '';
+
+    if (scrollEl) {
+      scrollEl.scrollTop = keepScroll;
+      var activeRow = layer.querySelector('.wl-row.is-active');
+      if (activeRow) {
+        var sr = scrollEl.getBoundingClientRect();
+        var ar = activeRow.getBoundingClientRect();
+        if (ar.top < sr.top + 6) scrollEl.scrollTop -= (sr.top + 6 - ar.top);
+        else if (ar.bottom > sr.bottom - 6) scrollEl.scrollTop += (ar.bottom - sr.bottom + 6);
+      }
+      t.scrollTop = scrollEl.scrollTop;
+    }
 
     speakCurrent();
   }
@@ -1818,11 +1888,39 @@
     '</div>';
   }
 
+  function selectTask(idx) {
+    var t = App.task;
+    if (!t) return;
+    var i = parseInt(idx, 10);
+    if (isNaN(i) || i < 0 || i >= t.ids.length) return;
+    t.idx = i;
+    paintTask();
+  }
+
+  function changeTaskPage(delta) {
+    var t = App.task;
+    if (!t) return;
+    var info = taskPageInfo(t);
+    var page = Math.min(info.pages - 1, Math.max(0, info.page + delta));
+    if (page === info.page) return;
+
+    var start = page * info.size;
+    var end = Math.min(t.ids.length, start + info.size);
+    var target = start;
+    for (var i = start; i < end; i++) {
+      if (!t.answers.has(t.ids[i])) { target = i; break; }
+    }
+    t.idx = target;
+    t.scrollTop = 0;
+    paintTask();
+  }
+
   function moveTask(delta) {
     var t = App.task;
     if (!t) return;
+    var info = taskPageInfo(t);
     var next = t.idx + delta;
-    if (next < 0 || next >= t.ids.length) return;
+    if (next < info.start || next >= info.end) return;
     t.idx = next;
     paintTask();
   }
@@ -1832,17 +1930,21 @@
     if (!t) return;
     var i = parseInt(idx, 10);
     if (isNaN(i) || i < 0 || i >= t.ids.length) return;
+    var oldPage = Math.floor(t.idx / (t.pageSize || 20));
+    var newPage = Math.floor(i / (t.pageSize || 20));
     t.idx = i;
     t.listOpen = false;
+    if (oldPage !== newPage) t.scrollTop = 0;
     paintTask();
   }
 
   function revealTask() {
     var t = App.task;
     if (!t) return;
-    var w = currentWord();
-    if (!w) return;
-    t.revealed.add(w.no);
+    var no = t.ids[t.idx];
+    if (t.answers.has(no)) return;
+    if (t.revealed.has(no)) t.revealed.delete(no);
+    else t.revealed.add(no);
     paintTask();
   }
 
@@ -1858,21 +1960,24 @@
     clearTimeout(t.timer);
     t.timer = setTimeout(function () {
       t.lock = false;
+      var info = taskPageInfo(t);
       var next = -1;
-      for (var i = t.idx + 1; i < t.ids.length; i++) {
+      for (var i = t.idx + 1; i < info.end; i++) {
         if (!t.answers.has(t.ids[i])) { next = i; break; }
       }
       if (next === -1) {
-        for (var j = 0; j < t.ids.length; j++) {
+        for (var j = info.start; j < t.idx; j++) {
           if (!t.answers.has(t.ids[j])) { next = j; break; }
         }
       }
-      if (next !== -1 && next !== t.idx) t.idx = next;
+      if (next !== -1) t.idx = next;
       paintTask();
 
       if (t.answers.size === t.ids.length && !t.warnedAll) {
         t.warnedAll = true;
-        toast('全部作答完毕，点「完成本轮」结束', 'good');
+        toast('全部作答完毕，点「完成」结束', 'good');
+      } else if (next === -1) {
+        toast('本页已答完，点「下一页」继续', 'good');
       }
     }, 190);
   }
@@ -1882,8 +1987,13 @@
     if (!t) return;
     if (t.mode === 'recite') { endTask(false); return; }
     if (t.answers.size < t.ids.length) {
+      var oldPage = Math.floor(t.idx / (t.pageSize || 20));
       for (var i = 0; i < t.ids.length; i++) {
-        if (!t.answers.has(t.ids[i])) { t.idx = i; break; }
+        if (!t.answers.has(t.ids[i])) {
+          t.idx = i;
+          if (Math.floor(i / (t.pageSize || 20)) !== oldPage) t.scrollTop = 0;
+          break;
+        }
       }
       paintTask();
       toast('还有 ' + (t.ids.length - t.answers.size) + ' 个词未作答', 'bad');
@@ -2045,7 +2155,10 @@
       if (w) speak(w.w, true);
       return;
     }
+    if (act === 'select') { selectTask(el.getAttribute('data-idx')); return; }
     if (act === 'reveal') { revealTask(); return; }
+    if (act === 'page-prev') { changeTaskPage(-1); return; }
+    if (act === 'page-next') { changeTaskPage(1); return; }
     if (act === 'prev') { moveTask(-1); return; }
     if (act === 'next') { moveTask(1); return; }
     if (act === 'grade') { gradeTask(parseInt(el.getAttribute('data-value'), 10)); return; }
@@ -2145,8 +2258,8 @@
         }
         if (e.key === 'y' || e.key === 'Y') { e.preventDefault(); gradeTask(1); return; }
         if (e.key === 'n' || e.key === 'N') { e.preventDefault(); gradeTask(2); return; }
-        if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { e.preventDefault(); moveTask(-1); return; }
-        if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { e.preventDefault(); moveTask(1); return; }
+        if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A' || e.key === 'PageUp') { e.preventDefault(); changeTaskPage(-1); return; }
+        if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D' || e.key === 'PageDown') { e.preventDefault(); changeTaskPage(1); return; }
         if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') { e.preventDefault(); moveTask(-1); return; }
         if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') { e.preventDefault(); moveTask(1); return; }
         if (e.key === 'Enter') { e.preventDefault(); tryFinishTask(); return; }
