@@ -114,6 +114,20 @@
 <div id="modal-root"></div>
 <div id="toast-root" class="toast-root" role="status" aria-live="polite"></div>
 
+<script>
+/* 老浏览器兜底：先检测 Promise / Map / Set / Object.assign / async，
+   不满足就显示升级提示，避免只留一个白屏。 */
+(function () {
+  var ok = true;
+  try { new Function('return (async function(){})'); } catch (e) { ok = false; }
+  if (!window.Promise || !window.Map || !window.Set || !Object.assign) ok = false;
+  if (!ok) {
+    document.body.innerHTML = '<div style="min-height:100vh;display:grid;place-items:center;padding:24px;background:#0b0d12;color:#eceff6;font-family:-apple-system,Segoe UI,Microsoft YaHei,sans-serif;text-align:center;line-height:1.7">' +
+      '<div><h1 style="font-size:22px;margin:0 0 10px">浏览器版本过旧</h1>' +
+      '<p style="color:#808899;font-size:13px;margin:0">这个学习台需要支持 async / ES2017 的浏览器。<br>请升级到最新版 Chrome、Edge、Safari 或 Firefox 再打开。</p></div></div>';
+  }
+})();
+</script>
 <script src="data/words.js"></script>
 <script src="data/seed.js"></script>
 <script src="js/app.js"></script>

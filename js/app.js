@@ -128,13 +128,13 @@
     unslashed: new Set(),
     recited: new Set(),
     records: [],
-    settings: { voice: true, rate: 1, autoSpeak: true }
+    settings: { voice: true, rate: 1, autoSpeak: true, onlineAudio: true }
   };
 
   var arrangeCache = null;
 
   function defaultSettings() {
-    return { voice: true, rate: 1, autoSpeak: true };
+    return { voice: true, rate: 1, autoSpeak: true, onlineAudio: true };
   }
 
   function normalizeRecord(r) {
@@ -305,8 +305,112 @@
 
   /* ----------------------------- 语音 ----------------------------- */
 
-  function speechReady() {
-    return typeof window.speechSynthesis !== 'undefined' && typeof window.SpeechSynthesisUtterance !== 'undefined';
+  var speech = {
+    synth: window.speechSynthesis || window.webkitSpeechSynthesis || null,
+    Utterance: window.SpeechSynthesisUtterance || window.webkitSpeechSynthesisUtterance || null,
+    voices: [],
+    voice: null,
+    audio: null,
+    token: 0,
+    lastEngine: 'none',
+    synthBroken: false
+  };
+
+  function synthAvailable() {
+    return !!(speech.synth && speech.Utterance && typeof speech.synth.speak === 'function');
+  }
+
+  function pickVoice(vs) {
+    if (!vs || !vs.length) return null;
+    var en = [];
+    for (var i = 0; i < vs.length; i++) {
+      var lang = String(vs[i].lang || '');
+      if (/^en([-_]|$)/i.test(lang)) en.push(vs[i]);
+    }
+    if (!en.length) return null;
+
+    var prefer = ['samantha', 'google us english', 'microsoft aria', 'microsoft zira', 'microsoft david', 'daniel', 'karen', 'english'];
+    for (var p = 0; p < prefer.length; p++) {
+      for (var k = 0; k < en.length; k++) {
+        if (String(en[k].name || '').toLowerCase().indexOf(prefer[p]) >= 0) return en[k];
+      }
+    }
+    for (var j = 0; j < en.length; j++) {
+      if (en[j].localService) return en[j];
+    }
+    return en[0];
+  }
+
+  function loadVoices() {
+    if (!synthAvailable()) return [];
+    try {
+      speech.voices = speech.synth.getVoices() || [];
+    } catch (e) {
+      speech.voices = [];
+    }
+    speech.voice = pickVoice(speech.voices);
+    if (speech.voices.length) speech.synthBroken = false;
+    return speech.voices;
+  }
+
+  function speechStatus() {
+    var online = state.settings.onlineAudio !== false;
+    if (synthAvailable()) {
+      var vs = speech.voices.length ? speech.voices : loadVoices();
+      var en = 0;
+      for (var i = 0; i < vs.length; i++) {
+        if (/^en([-_]|$)/i.test(String(vs[i].lang || ''))) en++;
+      }
+      if (vs.length) {
+        if (speech.synthBroken && online) {
+          return { mode: 'online', voices: vs.length, en: en, label: '在线发音 · 系统语音调用失败' };
+        }
+        return {
+          mode: 'system',
+          voices: vs.length,
+          en: en,
+          label: en ? '系统语音 · ' + en + ' 个英文音色' : '系统语音 · ' + vs.length + ' 个音色'
+        };
+      }
+      if (!online) {
+        return { mode: 'system', voices: 0, en: 0, label: '系统语音（音色未加载）' };
+      }
+    }
+    if (online) {
+      return {
+        mode: 'online',
+        voices: 0,
+        en: 0,
+        label: synthAvailable() ? '在线发音 · 系统音色未就绪' : '在线发音 · 系统语音不可用'
+      };
+    }
+    return { mode: 'none', voices: 0, en: 0, label: '不可用' };
+  }
+
+  function speechNoteText() {
+    var st = speechStatus();
+    if (st.mode === 'system') {
+      return '优先使用浏览器内置语音（Web Speech API）；系统音色无声时会自动改用在线发音。';
+    }
+    if (st.mode === 'online') {
+      if (synthAvailable() && speech.synthBroken) return '系统语音调用失败，已自动改用在线发音（需要联网）。';
+      if (synthAvailable()) return '系统语音音色还没加载好，先用在线发音顶上（需要联网）。';
+      return '当前浏览器没有可用的系统语音，将使用在线词典音频朗读（需要联网）。';
+    }
+    return '当前浏览器既没有系统语音，也没有开启在线发音备用。';
+  }
+
+  function updateSpeechStatusDom() {
+    var st = speechStatus();
+    var engine = document.getElementById('speech-engine');
+    if (engine) engine.textContent = '当前引擎：' + st.label;
+    var note = document.getElementById('speech-note');
+    if (note) note.textContent = speechNoteText();
+  }
+
+  function handleVoicesChanged() {
+    loadVoices();
+    updateSpeechStatusDom();
   }
 
   function cleanForSpeech(text) {
@@ -331,19 +435,170 @@
     return clean.replace(/\s+/g, ' ').trim();
   }
 
+  function speakSynth(text, token) {
+    return new Promise(function (resolve) {
+      var settled = false;
+      var timer = null;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(ok);
+      }
+      if (token !== speech.token) { finish(false); return; }
+
+      var u;
+      try {
+        u = new speech.Utterance(text);
+        u.lang = 'en-US';
+        u.rate = Math.min(1.4, Math.max(0.6, Number(state.settings.rate) || 1));
+        u.pitch = 1;
+        u.volume = 1;
+        if (!speech.voice) loadVoices();
+        if (speech.voice) u.voice = speech.voice;
+      } catch (e) {
+        finish(false);
+        return;
+      }
+
+      u.onstart = function () {
+        if (token !== speech.token) { finish(false); return; }
+        finish(true);
+      };
+      u.onerror = function () { finish(false); };
+      u.onend = function () { finish(true); };
+
+      timer = setTimeout(function () {
+        if (token !== speech.token) { finish(false); return; }
+        /* 有些浏览器 / 无声环境不会触发 onstart，超时后切在线发音 */
+        try { speech.synth.cancel(); } catch (e) { /* noop */ }
+        finish(false);
+      }, 1000);
+
+      try {
+        speech.synth.cancel();
+        if (speech.synth.paused) speech.synth.resume();
+        speech.synth.speak(u);
+      } catch (e) {
+        finish(false);
+      }
+    });
+  }
+
+  function getAudio() {
+    if (!speech.audio) {
+      var A = window.Audio || window.HTMLAudioElement;
+      if (!A) return null;
+      speech.audio = new A();
+      speech.audio.preload = 'auto';
+      speech.audio.style.display = 'none';
+      if (document.body) document.body.appendChild(speech.audio);
+    }
+    return speech.audio;
+  }
+
+  function playOnline(text, token) {
+    return new Promise(function (resolve) {
+      var a = getAudio();
+      if (!a) { resolve(false); return; }
+
+      var settled = false;
+      var timer = null;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(token === speech.token ? ok : false);
+      }
+
+      a.onplaying = function () { finish(true); };
+      a.ontimeupdate = function () { if (a.currentTime > 0) finish(true); };
+      a.onerror = function () { finish(false); };
+
+      try {
+        a.pause();
+        a.src = 'https://dict.youdao.com/dictvoice?audio=' + encodeURIComponent(text) + '&type=2';
+        a.load();
+        var p = a.play();
+        if (p && typeof p.then === 'function') {
+          p.then(function () { finish(true); }).catch(function () { finish(false); });
+        }
+      } catch (e) {
+        finish(false);
+        return;
+      }
+
+      timer = setTimeout(function () {
+        if (!a.paused && a.currentTime > 0) finish(true);
+        else finish(false);
+      }, 1800);
+    });
+  }
+
   function speak(text, force) {
-    if (!force && !state.settings.voice) return;
-    if (!speechReady()) return;
+    var token = ++speech.token;
+    if (!force && !state.settings.voice) {
+      stopSpeech();
+      return Promise.resolve({ ok: false, engine: 'muted' });
+    }
+
     var t = cleanForSpeech(text);
-    if (!t) return;
+    if (!t) return Promise.resolve({ ok: false, engine: 'empty' });
+
+    try { if (synthAvailable()) speech.synth.cancel(); } catch (e) { /* noop */ }
+    try { if (speech.audio) speech.audio.pause(); } catch (e) { /* noop */ }
+
+    var onlineOn = state.settings.onlineAudio !== false;
+    var vs = speech.voices.length ? speech.voices : loadVoices();
+
+    /* 没有系统音色时直接走在线音频，确保 play() 仍在用户点击的手势内；
+       在线关闭时才硬着头皮尝试系统默认音色。 */
+    var trySynth = synthAvailable() &&
+      (vs.length > 0 || !onlineOn) &&
+      (!speech.synthBroken || !onlineOn);
+
+    function online() {
+      if (!onlineOn) {
+        speech.lastEngine = 'none';
+        return Promise.resolve({ ok: false, engine: 'none' });
+      }
+      return playOnline(t, token).then(function (ok) {
+        if (token !== speech.token) return { ok: false, engine: 'stale' };
+        speech.lastEngine = ok ? 'online' : 'none';
+        return { ok: ok, engine: ok ? 'online' : 'none' };
+      });
+    }
+
+    if (trySynth) {
+      return speakSynth(t, token).then(function (ok) {
+        if (token !== speech.token) return { ok: false, engine: 'stale' };
+        if (ok) {
+          speech.synthBroken = false;
+          speech.lastEngine = 'system';
+          return { ok: true, engine: 'system' };
+        }
+        speech.synthBroken = true;
+        return online();
+      });
+    }
+
+    return online();
+  }
+
+  function stopSpeech() {
+    speech.token++;
+    try { if (synthAvailable()) speech.synth.cancel(); } catch (e) { /* noop */ }
+    try { if (speech.audio) speech.audio.pause(); } catch (e) { /* noop */ }
+  }
+
+  if (synthAvailable()) {
+    loadVoices();
+    try { speech.synth.onvoiceschanged = handleVoicesChanged; } catch (e) { /* noop */ }
     try {
-      var u = new SpeechSynthesisUtterance(t);
-      u.lang = 'en-US';
-      u.rate = state.settings.rate || 1;
-      u.pitch = 1;
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(u);
-    } catch (e) { /* 忽略浏览器语音限制 */ }
+      if (typeof speech.synth.addEventListener === 'function') {
+        speech.synth.addEventListener('voiceschanged', handleVoicesChanged);
+      }
+    } catch (e) { /* noop */ }
   }
 
   /* ----------------------------- 提示 / 弹窗 ----------------------------- */
@@ -1122,7 +1377,9 @@
   function exportText(list) {
     var head = list.length + ' words, exported at ' + todayISO() + '\n\n';
     return head + list.map(function (w, i) {
-      return String(i + 1).padStart(5, ' ') + '. ' + w.w + '  #  ' + w.e;
+      var num = String(i + 1);
+      while (num.length < 5) num = ' ' + num;
+      return num + '. ' + w.w + '  #  ' + w.e;
     }).join('\n') + '\n';
   }
 
@@ -1176,16 +1433,16 @@
 
   function viewSettings() {
     var s = state.settings;
-    var voiceNote = speechReady()
-      ? '使用浏览器内置语音（Web Speech API），不联网也能读。'
-      : '当前浏览器不支持语音合成，朗读功能会自动跳过。';
+    var st = speechStatus();
+    var voiceNote = speechNoteText();
 
     setView(
       pageHead('设置', '朗读、数据备份与进度管理。') +
       '<div class="settings-stack">' +
 
         '<section class="panel settings-panel">' +
-          '<h2>朗读</h2><p>' + esc(voiceNote) + '</p>' +
+          '<h2>朗读</h2><p id="speech-note">' + esc(voiceNote) + '</p>' +
+          '<p class="small" id="speech-engine" style="margin-top:6px;color:var(--accent)">当前引擎：' + esc(st.label) + '</p>' +
           '<div class="setting-row">' +
             '<div class="setting-copy"><strong>启用语音</strong><span>关闭后卡片切换和朗读按钮都不发声</span></div>' +
             '<button type="button" class="switch" role="switch" aria-checked="' + (s.voice ? 'true' : 'false') +
@@ -1197,7 +1454,12 @@
               '" aria-label="自动朗读" data-action="toggle-autospeak"></button>' +
           '</div>' +
           '<div class="setting-row">' +
-            '<div class="setting-copy"><strong>语速</strong><span>0.6 慢速 · 1.4 快速</span></div>' +
+            '<div class="setting-copy"><strong>在线发音备用</strong><span>系统语音不可用时，从在线词典获取 MP3；需要联网，会发送当前单词</span></div>' +
+            '<button type="button" class="switch" role="switch" aria-checked="' + (s.onlineAudio !== false ? 'true' : 'false') +
+              '" aria-label="在线发音备用" data-action="toggle-online-audio"></button>' +
+          '</div>' +
+          '<div class="setting-row">' +
+            '<div class="setting-copy"><strong>语速</strong><span>0.6 慢速 · 1.4 快速（仅系统语音）</span></div>' +
             '<div class="range-wrap">' +
               '<input type="range" min="0.6" max="1.4" step="0.05" value="' + s.rate + '" aria-label="语速" data-action="rate">' +
               '<span class="range-val">' + Number(s.rate).toFixed(2) + '×</span>' +
@@ -1231,7 +1493,7 @@
         '</section>' +
 
         '<section class="panel settings-panel">' +
-          '<h2>关于</h2><p>main.cpp 的静态网页移植版，逻辑保持一致，交互改成适合触屏的卡片。</p>' +
+          '<h2>关于</h2><p>main.cpp 的静态网页移植版，逻辑保持一致，交互改成每页 20 词的列表。</p>' +
           '<dl class="kv-list" style="margin-top:6px">' +
             '<div class="kv"><dt>词库</dt><dd>' + fmtNum(TOTAL) + '<small>词</small></dd></div>' +
             '<div class="kv"><dt>已斩</dt><dd>' + fmtNum(state.slashed.size) + '<small>词</small></dd></div>' +
@@ -1948,6 +2210,17 @@
     paintTask();
   }
 
+  function nextUnansweredInPage(t, from) {
+    var info = taskPageInfo(t);
+    for (var i = from + 1; i < info.end; i++) {
+      if (!t.answers.has(t.ids[i])) return i;
+    }
+    for (var j = info.start; j < from; j++) {
+      if (!t.answers.has(t.ids[j])) return j;
+    }
+    return -1;
+  }
+
   function gradeTask(value) {
     var t = App.task;
     if (!t || t.mode === 'recite' || t.lock) return;
@@ -1957,19 +2230,18 @@
     t.lock = true;
     paintTask();
 
+    /* 在用户手势内预读下一个词：老旧浏览器 / iOS 对自动朗读限制更严 */
+    var nextIdx = nextUnansweredInPage(t, t.idx);
+    if (nextIdx !== -1 && state.settings.autoSpeak) {
+      t.spokenIdx = nextIdx;
+      var nw = WORD_MAP.get(t.ids[nextIdx]);
+      if (nw) speak(nw.w);
+    }
+
     clearTimeout(t.timer);
     t.timer = setTimeout(function () {
       t.lock = false;
-      var info = taskPageInfo(t);
-      var next = -1;
-      for (var i = t.idx + 1; i < info.end; i++) {
-        if (!t.answers.has(t.ids[i])) { next = i; break; }
-      }
-      if (next === -1) {
-        for (var j = info.start; j < t.idx; j++) {
-          if (!t.answers.has(t.ids[j])) { next = j; break; }
-        }
-      }
+      var next = nextUnansweredInPage(t, t.idx);
       if (next !== -1) t.idx = next;
       paintTask();
 
@@ -2030,9 +2302,7 @@
     if (layer) layer.remove();
     t.resolve(result);
 
-    if (speechReady()) {
-      try { window.speechSynthesis.cancel(); } catch (e) { /* noop */ }
-    }
+    stopSpeech();
   }
 
   async function requestExitTask() {
@@ -2152,7 +2422,12 @@
     if (act === 'jump') { jumpTask(el.getAttribute('data-idx')); return; }
     if (act === 'speak') {
       var w = currentWord();
-      if (w) speak(w.w, true);
+      if (w) {
+        speak(w.w).then(function (r) {
+          if (r.engine === 'muted') toast('语音已关闭，可在设置里开启', 'bad');
+          else if (!r.ok) toast('朗读失败：系统语音和在线发音都不可用', 'bad');
+        });
+      }
       return;
     }
     if (act === 'select') { selectTask(el.getAttribute('data-idx')); return; }
@@ -2218,8 +2493,18 @@
           viewSettings();
           toast(state.settings.autoSpeak ? '自动朗读已开启' : '自动朗读已关闭', 'good');
           break;
+        case 'toggle-online-audio':
+          state.settings.onlineAudio = state.settings.onlineAudio === false;
+          touch();
+          viewSettings();
+          toast(state.settings.onlineAudio ? '已开启在线发音备用' : '已关闭在线发音备用', 'good');
+          break;
         case 'test-voice':
-          speak('abandon', true);
+          toast('正在试听…', '');
+          speak('abandon', true).then(function (r) {
+            if (r.ok) toast(r.engine === 'online' ? '在线发音正常' : '系统语音正常', 'good');
+            else toast('朗读失败：系统语音和在线发音都不可用', 'bad');
+          });
           break;
         case 'backup':
           download('vocab3500-backup-' + todayISO() + '.json', backupJSON());
@@ -2338,6 +2623,9 @@
     state: state,
     arrange: arrange,
     words: WORDS,
-    render: render
+    render: render,
+    speech: speech,
+    speechStatus: speechStatus,
+    speak: speak
   };
 })();
