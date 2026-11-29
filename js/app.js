@@ -2483,6 +2483,7 @@
           break;
         case 'toggle-voice':
           state.settings.voice = !state.settings.voice;
+          if (!state.settings.voice) stopSpeech();
           touch();
           viewSettings();
           toast(state.settings.voice ? '语音已开启' : '语音已关闭', 'good');
