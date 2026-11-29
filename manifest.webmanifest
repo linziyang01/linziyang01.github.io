@@ -1,0 +1,19 @@
+{
+  "name": "3500 词计划 · 背单词工作台",
+  "short_name": "3500 词",
+  "description": "斩词、背诵、复习、记录与导出，纯静态、离线可用的背单词工作台。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0d12",
+  "theme_color": "#0c0e13",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
