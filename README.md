@@ -56,8 +56,8 @@ git push -u origin main
 **Branch = main**，目录选 **/(root)**。
 
 > 这是「用户主页仓库」，站点必须从仓库根目录发布，所以 `index.html` 不能再套一层 `applicant/`。
-> 如果以后要把站点放进别的项目仓库的子目录，用项目根目录的 `.github/workflows/deploy-pages.yml`
->（它会上传 `./applicant`），并把 Pages 的 Source 改成 **GitHub Actions**。
+> 如果以后要把站点放进别的项目仓库的子目录，可以在那个仓库用 GitHub Actions 上传 `applicant/`，
+> 并把那个仓库 Pages 的 Source 改成 **GitHub Actions**。
 
 ### 自定义域名 / 子路径
 
