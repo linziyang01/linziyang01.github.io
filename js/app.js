@@ -1068,7 +1068,7 @@
     recs.forEach(function (r) { r.ids.forEach(function (no) { ids.add(no); }); });
 
     if (!recs.length) {
-      setView(pageHead('记录明细', TYPE_NAME[type] + ' · ' + fmtDateCN(date)) +
+      setView(pageHead('记录明细', esc(TYPE_NAME[type] + ' · ' + fmtDateCN(date))) +
         emptyState({ icon: '#i-chart', title: '这一天没有记录', desc: '可能已被清理，或链接里的日期不正确。', action: { href: '#/records/' + type, label: '返回列表' } }));
       return;
     }
@@ -1793,7 +1793,9 @@
     var cells = t.ids.map(function (no, i) {
       var a = t.answers.get(no);
       var cls = a === 1 ? 'pass' : a === 2 ? 'fail' : (i === t.idx ? 'now' : '');
-      return '<button type="button" class="sheet-cell ' + cls + '" data-task="jump" data-idx="' + i + '">' + (i + 1) + '</button>';
+      var w = WORD_MAP.get(no);
+      return '<button type="button" class="sheet-cell ' + cls + '" data-task="jump" data-idx="' + i + '" aria-label="第 ' +
+        (i + 1) + ' 个词' + (w ? '：' + esc(w.w) : '') + '">' + (i + 1) + '</button>';
     }).join('');
 
     return '<div class="sheet-backdrop">' +
@@ -2162,6 +2164,18 @@
       }
       render();
     });
+
+    var skipLink = $('.skip-link');
+    if (skipLink) {
+      skipLink.addEventListener('click', function (e) {
+        e.preventDefault();
+        var target = $('#view');
+        if (target) {
+          target.focus();
+          target.scrollIntoView({ block: 'start' });
+        }
+      });
+    }
 
     var menuBtn = $('#menu-btn');
     if (menuBtn) menuBtn.addEventListener('click', openSidebar);
