@@ -12,7 +12,9 @@
                用 idBase 固定编号区间，避免以后加词书时编号错位
    - items:   额外自定义条目（可同时写单词和词组）：
         单词：["word", "音标", "释义", 重点?]
-        词组：{ "title": "look 相关词组", "bound": true, "phrases": [["look after","","照顾"], ...] }
+        词组：{ "id": 20001, "title": "look 相关词组", "bound": true, "phrases": [["look after","","照顾"], ...] }
+              带 id 时按该编号固定登记（捆绑组 1 组 = 1 条）；外部数据文件可用
+              data/book_groups.js 的 window.BOOK_GROUPS[键]（本项目的「动词搭配」词书即如此）
    - unit:    界面量词，如 "词" / "组" / "条"（默认 "条"）
    - 同一本书里「单词 + 捆绑词组 + 不捆绑词组」可以同时出现；
      每次背生词按「条」抽，捆绑组算 1 条，共 20 条。
@@ -34,5 +36,17 @@ window.BOOK_CONFIG = [
     desc: '679 条 Linda 词汇，全部不捆绑、按单词处理', unit: '条',
     words: false, phrases: false,
     wordBanks: [{ key: 'linda', idBase: 41001 }]
+  },
+  {
+    id: 'verbprep', name: '动词搭配与介词短语', short: '动词搭配',
+    desc: '31 组动词固定搭配 + 17 组介词短语，按核心词捆绑成组', unit: '组',
+    words: false, phrases: false,
+    items: (window.BOOK_GROUPS && window.BOOK_GROUPS.verbprep) || []
+  },
+  {
+    id: 'exam', name: '易错短语', short: '易错短语',
+    desc: '229 条高考英语易错短语，全部不捆绑、按单词处理', unit: '条',
+    words: false, phrases: false,
+    wordBanks: [{ key: 'exam', idBase: 42001 }]
   }
 ];

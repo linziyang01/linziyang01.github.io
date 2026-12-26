@@ -2794,3 +2794,23 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
   box-shadow: 0 0 16px rgba(226, 112, 126, 0.25);
 }
 .prev-marks-hint { color: #8d97ab; font-size: 10px; }
+
+/* ============================================================
+   5 本词书：词书切换条自适应（自动换行 / 省略，避免挤压重叠）
+   ============================================================ */
+.book-switch { flex-wrap: wrap; max-width: 100%; }
+.book-pill { min-width: 0; max-width: 100%; }
+.book-pill-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-panel .book-switch {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  width: 100%;
+  max-width: 100%;
+}
+.settings-panel .book-pill { width: 100%; }
+@media (max-width: 600px) {
+  .book-switch { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .book-pill { width: 100%; }
+  .hello-top .book-switch { width: 100%; }
+  .settings-panel .book-switch { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
