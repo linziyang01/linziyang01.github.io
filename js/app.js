@@ -77,7 +77,7 @@
         var base = id, n = 1;
         while (used[id]) id = base + '-' + (++n);
         used[id] = 1;
-        var mod = { id: id, type: type };
+        var mod = { id: id, type: type, finalVerdict: !!m.finalVerdict };
         if (type !== 'recite') {
           mod.retestEnabled = m.retestEnabled !== false;
           mod.retestErrorRate = clampInt(m.retestErrorRate, 0, 100, 10);
@@ -262,6 +262,8 @@
       var rawType = String(r.type || '');
       var type = normalizeType(rawType);
       if (!type) return;
+      /* 旧版复习记录（背生词 + review 标记）统一迁移为「重测通过」并保留复习标签 */
+      if (type === 'recite' && r.review && rawType !== 'learn' && r.legacyType !== 'learn') type = 'retest_pass';
       var date = (typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date)) ? r.date : '';
       if (!date) return;
 
@@ -463,17 +465,35 @@
     return true;
   }
 
-  function studyAnchors() {
+  function anchorRecordMap() {
     var latest = new Map();
     state.records.forEach(function (r) {
       if (!isStudyAnchor(r)) return;
       r.ids.forEach(function (no) {
         if (!ITEM_MAP.has(no)) return;
         var prev = latest.get(no);
-        if (!prev || r.date > prev) latest.set(no, r.date);
+        if (!prev || r.date > prev.date || (r.date === prev.date && r.time > prev.time)) latest.set(no, r);
       });
     });
     return latest;
+  }
+
+  function studyAnchors() {
+    var latest = new Map();
+    anchorRecordMap().forEach(function (r, no) { latest.set(no, r.date); });
+    return latest;
+  }
+
+  /* 这些词最近一次背生词来自哪几条记录（复习记录的来源） */
+  function anchorSourceIdsFor(ids) {
+    var map = anchorRecordMap();
+    var out = [];
+    var seen = {};
+    (ids || []).forEach(function (no) {
+      var r = map.get(no);
+      if (r && !seen[r.id]) { seen[r.id] = 1; out.push(r.id); }
+    });
+    return out;
   }
 
   function arrange() {
@@ -1180,7 +1200,8 @@
     return '<div class="flow-chips">' + mods.map(function (m) {
       var rule = moduleRuleShort(m);
       return '<span class="flow-chip type-' + m.type + '"><b>' + esc(moduleName(m)) + '</b>' +
-        (rule ? '<small>' + esc(rule) + '</small>' : '') + '</span>';
+        (rule ? '<small>' + esc(rule) + '</small>' : '') +
+        (m.finalVerdict ? '<em class="chip-final">凭据</em>' : '') + '</span>';
     }).join('<span class="flow-arrow">→</span>') + '</div>';
   }
 
@@ -1415,7 +1436,7 @@
       steps: [
         ['到期集合', '看最近一次「背生词」记录的日期，21 天内落在 1 / 2 / 3 / 5 / 7 … 天节点上的就是到期'],
         ['逐词自测', '不看释义，先回忆，再点「会 / 不会」'],
-        ['记录', '通过的' + unit + '写入今天的「背生词」复习记录，但不会改变排期起点'],
+        ['记录', '结果分别写入「重测通过」「重测不会」，并打上「复习」标签；来源是最近的背生词记录'],
         ['不改变身份', '复习不会改动「已斩 / 生词本」，也不会把到期日往后挪']
       ],
       action: 'flow-review',
@@ -1789,7 +1810,7 @@
     setView(
       pageHead('学习记录', '当前词书：' + esc(bookName(book)) + '。先按四大类，再按日期，再按每条记录；每一级都可以重测。') +
       '<section class="rec-cat-grid">' + cards + '</section>' +
-      '<div class="notice" style="margin-top:16px"><svg class="ic"><use href="#i-spark"></use></svg><span>记录类型固定为：斩 / 背生词 / 重测通过 / 重测不会。旧版存档导入后，learn 会迁移为带「复习」标记的背生词记录。</span></div>'
+      '<div class="notice" style="margin-top:16px"><svg class="ic"><use href="#i-spark"></use></svg><span>记录类型固定为：斩 / 背生词 / 重测通过 / 重测不会。复习结果记入重测两类并带「复习」标签；旧版存档导入后，learn 迁移为带「复习」标记的背生词记录，旧复习记录迁移为带「复习」标签的重测通过记录。</span></div>'
     );
   }
 
@@ -2019,7 +2040,9 @@
     var rule = graded
       ? (enabled ? '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮' : '不重测')
       : '浏览，不计分';
-    return '<div class="module-card type-' + m.type + '" data-idx="' + idx + '">' +
+    var finalBox = '<label class="mcheck mfinal"><input type="checkbox" data-module-field="finalVerdict"' +
+      (m.finalVerdict ? ' checked' : '') + '> <span>最终凭据</span></label>';
+    return '<div class="module-card type-' + m.type + (m.finalVerdict ? ' is-final' : '') + '" data-idx="' + idx + '">' +
       '<div class="module-head">' +
         '<span class="module-index">' + pad2(idx + 1) + '</span>' +
         '<span class="module-type">' + MODULE_TYPES[m.type] + '</span>' +
@@ -2030,13 +2053,16 @@
           '<button type="button" class="icon-btn mini danger" data-action="module-del" data-idx="' + idx + '" aria-label="删除">×</button>' +
         '</span>' +
       '</div>' +
-      (graded ? '<div class="module-opts">' +
-        '<label class="mcheck"><input type="checkbox" data-module-field="retestEnabled"' + (enabled ? ' checked' : '') + '> <span>未通过时重测</span></label>' +
-        '<label class="mnum">错误率 &gt; <input type="number" min="0" max="100" step="1" data-module-field="retestErrorRate" value="' +
-          (m.retestErrorRate != null ? m.retestErrorRate : 10) + '"' + (enabled ? '' : ' disabled') + '> %</label>' +
-        '<label class="mnum">最多 <input type="number" min="0" max="999" step="1" data-module-field="retestMax" value="' +
-          (m.retestMax != null ? m.retestMax : 20) + '"' + (enabled ? '' : ' disabled') + '> 轮</label>' +
-      '</div>' : '') +
+      '<div class="module-opts">' +
+        (graded
+          ? '<label class="mcheck"><input type="checkbox" data-module-field="retestEnabled"' + (enabled ? ' checked' : '') + '> <span>未通过时重测</span></label>' +
+            '<label class="mnum">错误率 &gt; <input type="number" min="0" max="100" step="1" data-module-field="retestErrorRate" value="' +
+              (m.retestErrorRate != null ? m.retestErrorRate : 10) + '"' + (enabled ? '' : ' disabled') + '> %</label>' +
+            '<label class="mnum">最多 <input type="number" min="0" max="999" step="1" data-module-field="retestMax" value="' +
+              (m.retestMax != null ? m.retestMax : 20) + '"' + (enabled ? '' : ' disabled') + '> 轮</label>'
+          : '<span class="mnote">浏览模块，视为通过</span>') +
+        finalBox +
+      '</div>' +
     '</div>';
   }
 
@@ -2052,6 +2078,7 @@
       '<button type="button" class="btn btn-ghost btn-sm module-reset" data-action="module-reset">恢复默认流程</button>' +
     '</div>' +
     '<p class="small muted" style="margin-top:10px">每个模块独立设置重测；错误率 = 错词数 ÷ 本轮词数 × 100%。只有错误率严格大于阈值才会重测，重测只考答错的词，最多重测到次数上限。</p>' +
+    '<p class="small muted" style="margin-top:6px">勾选「最终凭据」的模块决定本批哪些词记入「已背」：以该模块走完重测后的最终结果为准；勾选多个时需全部通过。一个都不勾时沿用默认规则：所有计分模块都通过才算背过。背诵模块不计分，视为通过。</p>' +
     '<div class="flow-preview" style="margin-top:12px"><span class="small muted">预览</span>' + flowChipsHtml() + '</div>';
   }
 
@@ -2198,6 +2225,16 @@
         else if (m.retestEnabled === false) rule.textContent = '不重测';
         else rule.textContent = '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮';
       }
+      var finalBox = $('[data-module-field="finalVerdict"]', card);
+      if (finalBox) {
+        finalBox.addEventListener('change', function () {
+          m.finalVerdict = finalBox.checked;
+          card.classList.toggle('is-final', finalBox.checked);
+          touch();
+          var preview = $('#view .flow-preview');
+          if (preview) preview.innerHTML = '<span class="small muted">预览</span>' + flowChipsHtml();
+        });
+      }
       var check = $('[data-module-field="retestEnabled"]', card);
       if (check) {
         check.addEventListener('change', function () {
@@ -2302,6 +2339,7 @@
     var modules = state.settings.modules;
     var completed = [];
     var passedSets = [];
+    var verdictSets = [];
     var prevResult = null;
     var cancelled = false;
     var total = lib.length;
@@ -2325,6 +2363,7 @@
 
       if (m.type === 'recite') {
         completed.push({ module: m, recite: true, correct: total, wrong: 0, retests: 0 });
+        verdictSets.push({ id: m.id, graded: false, passed: new Set(lib) });
         prevResult = { label: MODULE_TYPES.recite, recite: true };
         continue;
       }
@@ -2358,20 +2397,28 @@
       if (cancelled) break;
 
       passedSets.push(finalPassed);
+      verdictSets.push({ id: m.id, graded: true, passed: finalPassed });
       completed.push({ module: m, correct: finalPassed.size, wrong: finalWrong.size, retests: retests });
       prevResult = { label: MODULE_TYPES[m.type], correct: finalPassed.size, wrong: finalWrong.size, retests: retests };
     }
 
+    /* 最终凭据：勾选了「最终凭据」的模块决定本批是否记入已背，
+       采用该模块走完内部重测后的最终结果；都没勾时沿用旧规则（所有计分模块都通过）。 */
+    var finalIds = modules.filter(function (m) { return !!m.finalVerdict; }).map(function (m) { return m.id; });
+    var basis = finalIds.length
+      ? verdictSets.filter(function (v) { return finalIds.indexOf(v.id) >= 0; })
+      : verdictSets.filter(function (v) { return v.graded; });
+
     var covered = new Set();
-    if (passedSets.length) {
+    if (basis.length) {
       lib.forEach(function (no) {
         var ok = true;
-        for (var s = 0; s < passedSets.length; s++) {
-          if (!passedSets[s].has(no)) { ok = false; break; }
+        for (var s = 0; s < basis.length; s++) {
+          if (!basis[s].passed.has(no)) { ok = false; break; }
         }
         if (ok) covered.add(no);
       });
-    } else if (!cancelled) {
+    } else if (!cancelled && !finalIds.length) {
       covered = new Set(lib);
     }
 
@@ -2466,6 +2513,7 @@
     var ids = Array.from(arrange().due);
     if (!ids.length) { toast('今天没有到期的复习', 'bad'); return; }
     var start = nowParts();
+    var sourceIds = anchorSourceIdsFor(ids);
 
     var res = await runTask({
       ids: ids,
@@ -2475,25 +2523,29 @@
       book: book
     });
 
+    /* 复习结果按重测记录保存，并打上「复习」标签，来源为对应的背生词记录 */
     if (res.passed.size) {
-      addRecord('recite', Array.from(res.passed), { book: book, start: start, review: true });
+      addRecord('retest_pass', Array.from(res.passed), { book: book, start: start, review: true, sourceIds: sourceIds });
+    }
+    if (res.failed.size) {
+      addRecord('retest_fail', Array.from(res.failed), { book: book, start: start, review: true, sourceIds: sourceIds });
     }
 
     renderResult({
       icon: res.failed.size ? 'i-rotate' : 'i-check',
       tone: res.failed.size ? '' : 'green',
       title: res.cancelled ? '复习已中断' : (res.failed.size ? '复习完成，还有硬骨头' : '复习全部通过'),
-      desc: res.cancelled ? '已作答的通过结果已经记录。' : '排期仍按原来的背生词记录日期计算，这次复习不会重排。',
+      desc: res.cancelled ? '已作答的结果已按重测记录保存。' : '排期仍按原来的背生词记录日期计算，这次复习不会重排。',
       stats: [
         { label: '复习' + unit + '数', value: res.total },
         { label: '通过', value: res.passed.size, cls: 'pass' },
         { label: '不会', value: res.failed.size, cls: 'fail' }
       ],
-      note: '复习记录在「背生词」大类下，带「复习」标签；它不参与排期，' + unit + '的到期日始终由最近一次背生词记录决定，也不改变「已斩 / 生词本」身份。',
+      note: '复习结果记入「重测通过 / 重测不会」并打上「复习」标签，来源是这些' + unit + '最近的背生词记录；它不参与排期，到期日始终由背生词当天决定，也不改变「已斩 / 生词本」身份。',
       actions: [
         { href: '#/home', label: '回首页', primary: true },
         { href: '#/learn', label: '去现斩现学' },
-        { href: '#/records/recite', label: '看背生词记录' }
+        { href: '#/records/retest_pass', label: '看复习记录' }
       ]
     });
   }

@@ -2522,3 +2522,22 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
   .book-switch .book-pill { flex: 1 1 0; min-width: 0; padding: 7px 10px; }
   .book-switch .book-pill-name { font-size: 13px; }
 }
+
+/* 最终凭据：流程芯片徽标与模块卡片高亮 */
+.chip-final {
+  padding: 0 4px;
+  border: 1px solid rgba(90, 196, 140, 0.42);
+  border-radius: 4px;
+  color: #96e2ba;
+  font-size: 9px;
+  font-style: normal;
+  line-height: 1.5;
+}
+.module-card.is-final {
+  border-color: rgba(90, 196, 140, 0.35);
+  background: rgba(90, 196, 140, 0.035);
+}
+.mcheck.mfinal { margin-left: auto; }
+.mcheck.mfinal input[type="checkbox"] { accent-color: #5ac48c; }
+.module-card.is-final .mcheck.mfinal span { color: #96e2ba; }
+.mnote { color: var(--muted); font-size: 11px; }
