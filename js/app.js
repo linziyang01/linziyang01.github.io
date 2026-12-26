@@ -454,11 +454,19 @@
 
   /* ----------------------------- 派生数据 ----------------------------- */
 
-  /* 复习排期只看带 review 标记的记录（旧版 learn / 复习通过），每个词取最新一条。 */
-  function latestLearnDates() {
+  /* 复习只认「背生词」记录本身（含旧版 learn）：每个词以最近一次真正背生词的日期为起点，
+     按 1 / 2 / 3 / 5 / 7 … 天计算到期。复习记录（review）和管理记录不参与排期，
+     复习完成后也不会重排。 */
+  function isStudyAnchor(r) {
+    if (!r || r.managed || r.type !== 'recite') return false;
+    if (r.review && r.legacyType !== 'learn') return false;
+    return true;
+  }
+
+  function studyAnchors() {
     var latest = new Map();
     state.records.forEach(function (r) {
-      if (!(r.review || r.legacyType === 'learn')) return;
+      if (!isStudyAnchor(r)) return;
       r.ids.forEach(function (no) {
         if (!ITEM_MAP.has(no)) return;
         var prev = latest.get(no);
@@ -476,7 +484,7 @@
     var activeIds = {};
     activeItems().forEach(function (it) { activeIds[it.no] = 1; });
 
-    latestLearnDates().forEach(function (date, no) {
+    studyAnchors().forEach(function (date, no) {
       if (!activeIds[no]) return;
       var diff = daysBetween(date, today);
       if (diff < 0) return;
@@ -512,7 +520,7 @@
     var best = null;
     var activeIds = {};
     activeItems().forEach(function (it) { activeIds[it.no] = 1; });
-    latestLearnDates().forEach(function (date, no) {
+    studyAnchors().forEach(function (date, no) {
       if (!activeIds[no]) return;
       var diff = daysBetween(date, today);
       if (diff < 0 || diff > 21) return;
@@ -1213,7 +1221,7 @@
     var todayTitle, todayDesc, primary, secondary;
     if (due > 0) {
       todayTitle = '先清掉 ' + due + ' 个到期复习';
-      todayDesc = '按 1 / 2 / 3 / 5 / 7 … 天节奏，今天到期的词会重新排队，别让复习债滚起来。';
+      todayDesc = '以背生词那天为起点，按 1 / 2 / 3 / 5 / 7 … 天算到期；复习完不重排。';
       primary = { href: '#/review', label: '开始复习' };
       secondary = { href: '#/learn', label: '现斩现学' };
     } else if (remain > 0) {
@@ -1379,6 +1387,9 @@
       return it ? '<span class="badge">' + esc(it.w) + '</span>' : '';
     }).join(' ');
     var next = nextReview();
+    var anchors = studyAnchors();
+    var anchorCount = 0;
+    activeItems().forEach(function (it) { if (anchors.has(it.no)) anchorCount++; });
 
     if (!dueIds.length) {
       setView(pageHead('复习单词', '按 1 / 2 / 3 / 5 / 7 … 天间隔自动排队。') +
@@ -1387,7 +1398,9 @@
           title: '今天没有需要复习的单词',
           desc: next
             ? '下一次到期在 ' + esc(fmtDateCN(next.date)) + '（' + (next.days === 1 ? '明天' : next.days + ' 天后') + '）。<br>现在可以去现斩现学，或把生词本清一清。'
-            : '还没有带「复习」标记的通过记录；复习排期只来自这些记录。',
+            : anchorCount
+              ? '最近一次「背生词」记录已经超过 21 天，本轮复习周期走完了；重新背过的' + unit + '会从背生词当天重新起算。'
+              : '还没有「背生词」记录；复习排期以背生词当天为起点计算。',
           action: { href: '#/learn', label: '去现斩现学' }
         }));
       return;
@@ -1398,12 +1411,12 @@
       title: '复习单词',
       desc: '今天到期的' + unit + '，全部过一遍。',
       heading: '今天有 ' + dueIds.length + ' 个' + unit + '到期',
-      lead: '复习只测不教：会就过，不会就留在待复习池。通过后重新按 1 / 2 / 3 / 5 / 7 … 排期。',
+      lead: '复习只测不教：以每条「背生词」记录的当天为起点，按 1 / 2 / 3 / 5 / 7 … 天排期，今天到期的全部过一遍。',
       steps: [
-        ['到期集合', '来自 21 天内带复习标记的通过记录，每个' + unit + '取最新一条'],
+        ['到期集合', '看最近一次「背生词」记录的日期，21 天内落在 1 / 2 / 3 / 5 / 7 … 天节点上的就是到期'],
         ['逐词自测', '不看释义，先回忆，再点「会 / 不会」'],
-        ['记录', '通过的' + unit + '写入今天的「背生词」复习记录，重新排期'],
-        ['不改变身份', '复习不会改动「已斩 / 生词本」，只更新复习节奏']
+        ['记录', '通过的' + unit + '写入今天的「背生词」复习记录，但不会改变排期起点'],
+        ['不改变身份', '复习不会改动「已斩 / 生词本」，也不会把到期日往后挪']
       ],
       action: 'flow-review',
       actionLabel: '开始复习 · ' + dueIds.length + ' ' + unit,
@@ -2458,7 +2471,7 @@
       ids: ids,
       mode: 'test',
       title: '复习单词',
-      subtitle: '今天到期的 ' + ids.length + ' 个' + unit + ' · 通过后重新排入复习周期',
+      subtitle: '今天到期的 ' + ids.length + ' 个' + unit + ' · 以背生词记录为起点',
       book: book
     });
 
@@ -2470,13 +2483,13 @@
       icon: res.failed.size ? 'i-rotate' : 'i-check',
       tone: res.failed.size ? '' : 'green',
       title: res.cancelled ? '复习已中断' : (res.failed.size ? '复习完成，还有硬骨头' : '复习全部通过'),
-      desc: res.cancelled ? '已作答的通过结果已经记录。' : '通过的' + unit + '已经重新排队，没过的仍留在待复习池。',
+      desc: res.cancelled ? '已作答的通过结果已经记录。' : '排期仍按原来的背生词记录日期计算，这次复习不会重排。',
       stats: [
         { label: '复习' + unit + '数', value: res.total },
         { label: '通过', value: res.passed.size, cls: 'pass' },
         { label: '不会', value: res.failed.size, cls: 'fail' }
       ],
-      note: '复习记录在「背生词」大类下，带「复习」标签；只更新复习排期，不改变「已斩 / 生词本」身份。',
+      note: '复习记录在「背生词」大类下，带「复习」标签；它不参与排期，' + unit + '的到期日始终由最近一次背生词记录决定，也不改变「已斩 / 生词本」身份。',
       actions: [
         { href: '#/home', label: '回首页', primary: true },
         { href: '#/learn', label: '去现斩现学' },
