@@ -31,7 +31,7 @@ window.BOOK_CONFIG = [
   },
   {
     id: 'linda', name: 'Linda 词汇', short: 'Linda',
-    desc: '650 条 Linda 词汇，全部不捆绑、按单词处理', unit: '条',
+    desc: '679 条 Linda 词汇，全部不捆绑、按单词处理', unit: '条',
     words: false, phrases: false,
     wordBanks: [{ key: 'linda', idBase: 41001 }]
   }
