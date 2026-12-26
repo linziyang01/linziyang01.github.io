@@ -249,11 +249,19 @@
           mod.retestEnabled = m.retestEnabled !== false;
           mod.retestErrorRate = clampInt(m.retestErrorRate, 0, 100, 10);
           mod.retestMax = clampInt(m.retestMax, 0, 999, 20);
+          mod.retestScope = (m.retestScope === 'all') ? 'all' : 'wrong';
         }
         out.push(mod);
       });
     }
     if (!out.length) return defaultModules();
+    /* 最终凭据只能选一个模块；旧存档里若勾了多个，只保留第一个 */
+    var hasFinal = false;
+    out.forEach(function (m) {
+      if (!m.finalVerdict) return;
+      if (hasFinal) m.finalVerdict = false;
+      else hasFinal = true;
+    });
     return out;
   }
 
@@ -1380,10 +1388,24 @@
 
   function moduleName(m) { return MODULE_TYPES[m.type] || m.type; }
 
+  function finalCredential() {
+    var out = null;
+    state.settings.modules.forEach(function (m, i) {
+      if (m.finalVerdict) out = { m: m, idx: i + 1 };
+    });
+    return out;
+  }
+
+  function settleRuleText() {
+    var fc = finalCredential();
+    if (!fc) return '所有计分模块都通过才算背过';
+    return '以第 ' + fc.idx + ' 部分「' + moduleName(fc.m) + '」走完重测后的最终结果为准（重测全部词取最后一轮）';
+  }
+
   function moduleRuleShort(m) {
     if (m.type === 'recite') return '';
     if (!m.retestEnabled) return '不重测';
-    return '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮';
+    return '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮' + (m.retestScope === 'all' ? '·全部词' : '');
   }
 
   function flowChipsHtml() {
@@ -1731,8 +1753,8 @@
       steps: [
         ['按流程走', '背诵模块手动完成；英译中 / 中译英拼写完成后自动进入下一部分'],
         ['上一部分结果', '下一部分左上角会用绿 / 红小字显示上一部分对几个、错几个'],
-        ['模块重测', '每个英译中 / 拼写模块独立判断：错误率超过设定值时，对答错的词重测，最多到次数上限'],
-        ['结算', '所有模块结束后，只有全部通过（或在重测中通过）的词才写入本轮已背']
+        ['模块重测', '每个英译中 / 拼写模块独立判断：错误率超过设定值时按「重测范围」重测（只测没过的词 / 全部词），最多到次数上限'],
+        ['结算', '计入已背：' + settleRuleText()]
       ],
       action: 'flow-recite',
       actionLabel: '开始背这一批 · ' + Math.min(STUDY_BATCH, pool.length) + ' ' + unit,
@@ -2263,7 +2285,11 @@
             '<label class="mnum">错误率 &gt; <input type="number" min="0" max="100" step="1" data-module-field="retestErrorRate" value="' +
               (m.retestErrorRate != null ? m.retestErrorRate : 10) + '"' + (enabled ? '' : ' disabled') + '> %</label>' +
             '<label class="mnum">最多 <input type="number" min="0" max="999" step="1" data-module-field="retestMax" value="' +
-              (m.retestMax != null ? m.retestMax : 20) + '"' + (enabled ? '' : ' disabled') + '> 轮</label>'
+              (m.retestMax != null ? m.retestMax : 20) + '"' + (enabled ? '' : ' disabled') + '> 轮</label>' +
+            '<label class="mscope">重测范围 <select data-module-field="retestScope"' + (enabled ? '' : ' disabled') + '>' +
+              '<option value="wrong"' + (m.retestScope !== 'all' ? ' selected' : '') + '>只测没过的词</option>' +
+              '<option value="all"' + (m.retestScope === 'all' ? ' selected' : '') + '>全部词</option>' +
+            '</select></label>'
           : '<span class="mnote">浏览模块，视为通过</span>') +
         finalBox +
       '</div>' +
@@ -2281,8 +2307,8 @@
       '<button type="button" class="btn btn-ghost btn-sm" data-action="module-add" data-type="zh2en">＋ 中译英拼写</button>' +
       '<button type="button" class="btn btn-ghost btn-sm module-reset" data-action="module-reset">恢复默认流程</button>' +
     '</div>' +
-    '<p class="small muted" style="margin-top:10px">每个模块独立设置重测；错误率 = 错词数 ÷ 本轮词数 × 100%。只有错误率严格大于阈值才会重测，重测只考答错的词，最多重测到次数上限。</p>' +
-    '<p class="small muted" style="margin-top:6px">勾选「最终凭据」的模块决定本批哪些词记入「已背」：以该模块走完重测后的最终结果为准；勾选多个时需全部通过。一个都不勾时沿用默认规则：所有计分模块都通过才算背过。背诵模块不计分，视为通过。</p>' +
+    '<p class="small muted" style="margin-top:10px">每个模块独立设置重测；错误率 = 错词数 ÷ 本轮词数 × 100%。只有错误率严格大于阈值才会重测，最多重测到次数上限。「重测范围」可选：只测没过的词（每轮只考答错的词），或全部词（每轮重考整批，最终结果以最后一轮为准）。</p>' +
+    '<p class="small muted" style="margin-top:6px">「最终凭据」只能选一个模块，它决定本批哪些词记入「已背」：按该模块走完重测后的最终结果（有重测时取最后一轮结果）为准，不是所有模块都要通过。一个都不选时沿用默认规则：所有计分模块都通过才算背过。背诵模块不计分，视为通过。</p>' +
     '<div class="flow-preview" style="margin-top:12px"><span class="small muted">预览</span>' + flowChipsHtml() + '</div>';
   }
 
@@ -2466,25 +2492,41 @@
         if (!rule) return;
         if (m.type === 'recite') rule.textContent = '浏览，不计分';
         else if (m.retestEnabled === false) rule.textContent = '不重测';
-        else rule.textContent = '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮';
+        else rule.textContent = '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮' + (m.retestScope === 'all' ? '·全部词' : '');
+      }
+      function refreshPreview() {
+        var preview = $('#view .flow-preview');
+        if (preview) preview.innerHTML = '<span class="small muted">预览</span>' + flowChipsHtml();
       }
       var finalBox = $('[data-module-field="finalVerdict"]', card);
       if (finalBox) {
         finalBox.addEventListener('change', function () {
+          if (finalBox.checked) {
+            /* 最终凭据只能选一个 */
+            state.settings.modules.forEach(function (mm) { if (mm !== m) mm.finalVerdict = false; });
+          }
           m.finalVerdict = finalBox.checked;
-          card.classList.toggle('is-final', finalBox.checked);
           touch();
-          var preview = $('#view .flow-preview');
-          if (preview) preview.innerHTML = '<span class="small muted">预览</span>' + flowChipsHtml();
+          viewSettings();
+        });
+      }
+      var scopeSel = $('[data-module-field="retestScope"]', card);
+      if (scopeSel) {
+        scopeSel.addEventListener('change', function () {
+          m.retestScope = scopeSel.value === 'all' ? 'all' : 'wrong';
+          refreshRule();
+          touch();
+          refreshPreview();
         });
       }
       var check = $('[data-module-field="retestEnabled"]', card);
       if (check) {
         check.addEventListener('change', function () {
           m.retestEnabled = check.checked;
-          $$('input[type="number"]', card).forEach(function (n) { n.disabled = !check.checked; });
+          $$('input[type="number"], select[data-module-field="retestScope"]', card).forEach(function (n) { n.disabled = !check.checked; });
           refreshRule();
           touch();
+          refreshPreview();
         });
       }
       $$('input[type="number"]', card).forEach(function (inp) {
@@ -2510,7 +2552,7 @@
     if (!MODULE_TYPES[type]) return;
     var id = 'm' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36);
     var m = { id: id, type: type };
-    if (type !== 'recite') { m.retestEnabled = true; m.retestErrorRate = 10; m.retestMax = 20; }
+    if (type !== 'recite') { m.retestEnabled = true; m.retestErrorRate = 10; m.retestMax = 20; m.retestScope = 'wrong'; }
     state.settings.modules.push(m);
     touch();
     viewSettings();
@@ -2616,24 +2658,33 @@
       var retests = 0;
       var rate = total ? (finalWrong.size / total * 100) : 0;
 
+      var scopeAll = m.retestScope === 'all';
       if (m.retestEnabled && m.retestMax > 0) {
         while (finalWrong.size > 0 && rate > m.retestErrorRate && retests < m.retestMax) {
           retests++;
           var wrongList = Array.from(finalWrong);
+          var retestIds = scopeAll ? lib.slice() : wrongList;
           var rr = await runTask({
-            ids: wrongList,
+            ids: retestIds,
             mode: mode,
             title: label + ' · ' + MODULE_TYPES[m.type] + ' 重测 ' + retests + '/' + m.retestMax,
-            subtitle: '上一轮错 ' + wrongList.length + ' 个 · 错误率 ' + rate.toFixed(1) + '% > ' + m.retestErrorRate + '%',
+            subtitle: (scopeAll ? '重测全部 ' + retestIds.length + ' 个' : '上一轮错 ' + wrongList.length + ' 个') +
+              ' · 错误率 ' + rate.toFixed(1) + '% > ' + m.retestErrorRate + '%',
             autoFinish: true,
             prevResult: null,
             book: book
           });
           if (rr.cancelled) { cancelled = true; break; }
-          rr.passed.forEach(function (no) {
-            finalWrong.delete(no);
-            finalPassed.add(no);
-          });
+          if (scopeAll) {
+            /* 重测全部词：整批重考，以最后一轮的结果作为这一部分的最终结果 */
+            finalPassed = new Set(rr.passed);
+            finalWrong = new Set(rr.failed);
+          } else {
+            rr.passed.forEach(function (no) {
+              finalWrong.delete(no);
+              finalPassed.add(no);
+            });
+          }
           rate = total ? (finalWrong.size / total * 100) : 0;
         }
       }
@@ -2645,11 +2696,12 @@
       prevResult = { label: MODULE_TYPES[m.type], correct: finalPassed.size, wrong: finalWrong.size, retests: retests };
     }
 
-    /* 最终凭据：勾选了「最终凭据」的模块决定本批是否记入已背，
-       采用该模块走完内部重测后的最终结果；都没勾时沿用旧规则（所有计分模块都通过）。 */
-    var finalIds = modules.filter(function (m) { return !!m.finalVerdict; }).map(function (m) { return m.id; });
-    var basis = finalIds.length
-      ? verdictSets.filter(function (v) { return finalIds.indexOf(v.id) >= 0; })
+    /* 最终凭据：只选一个模块，按它走完重测后的最终结果决定是否记入已背
+       （重测全部词时取最后一轮）；没选时沿用旧规则：所有计分模块都通过。 */
+    var finalMods = modules.filter(function (m) { return !!m.finalVerdict; });
+    var finalMod = finalMods.length ? finalMods[finalMods.length - 1] : null;
+    var basis = finalMod
+      ? verdictSets.filter(function (v) { return v.id === finalMod.id; })
       : verdictSets.filter(function (v) { return v.graded; });
 
     var covered = new Set();
@@ -2661,7 +2713,7 @@
         }
         if (ok) covered.add(no);
       });
-    } else if (!cancelled && !finalIds.length) {
+    } else if (!cancelled && !finalMod) {
       covered = new Set(lib);
     }
 
@@ -2848,7 +2900,7 @@
       icon: cycle.cancelled ? 'i-layers' : 'i-check',
       tone: cycle.cancelled ? '' : 'green',
       title: cycle.cancelled ? '背词中断' : '这一批背完了',
-      desc: cycle.cancelled ? '已完成模块的结果已保存，没过的仍在待背池。' : '所有模块走完，通过全部模块的词才记入本轮已背。',
+      desc: cycle.cancelled ? '已完成模块的结果已保存，没过的仍在待背池。' : '计入已背：' + settleRuleText() + '。',
       stats: [
         { label: '本批', value: batch.length },
         { label: '背过', value: cycle.covered.size, cls: 'pass' },
