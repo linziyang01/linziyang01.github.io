@@ -2264,7 +2264,7 @@
     var graded = m.type !== 'recite';
     var enabled = graded && m.retestEnabled !== false;
     var rule = graded
-      ? (enabled ? '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮' : '不重测')
+      ? (enabled ? '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮' + (m.retestScope === 'all' ? '·全部词' : '') : '不重测')
       : '浏览，不计分';
     var finalBox = '<label class="mcheck mfinal"><input type="checkbox" data-module-field="finalVerdict"' +
       (m.finalVerdict ? ' checked' : '') + '> <span>最终凭据</span></label>';
