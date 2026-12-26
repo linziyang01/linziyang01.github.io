@@ -255,13 +255,7 @@
       });
     }
     if (!out.length) return defaultModules();
-    /* 最终凭据只能选一个模块；旧存档里若勾了多个，只保留第一个 */
-    var hasFinal = false;
-    out.forEach(function (m) {
-      if (!m.finalVerdict) return;
-      if (hasFinal) m.finalVerdict = false;
-      else hasFinal = true;
-    });
+    /* 最终凭据可多选：全部选中的模块都通过，词才记入已背 */
     return out;
   }
 
@@ -1426,18 +1420,20 @@
 
   function moduleName(m) { return MODULE_TYPES[m.type] || m.type; }
 
-  function finalCredential() {
-    var out = null;
+  function finalCredentials() {
+    var out = [];
     activeModules().forEach(function (m, i) {
-      if (m.finalVerdict) out = { m: m, idx: i + 1 };
+      if (m.finalVerdict) out.push({ m: m, idx: i + 1 });
     });
     return out;
   }
 
   function settleRuleText() {
-    var fc = finalCredential();
-    if (!fc) return '所有计分模块都通过才算背过';
-    return '以第 ' + fc.idx + ' 部分「' + moduleName(fc.m) + '」走完重测后的最终结果为准（重测全部词取最后一轮）';
+    var fc = finalCredentials();
+    if (!fc.length) return '所有计分模块都通过才算背过';
+    if (fc.length === 1) return '以第 ' + fc[0].idx + ' 部分「' + moduleName(fc[0].m) + '」走完重测后的最终结果为准（重测全部词取最后一轮）';
+    var parts = fc.map(function (x) { return '第 ' + x.idx + ' 部分「' + moduleName(x.m) + '」'; }).join('、');
+    return '需 ' + parts + ' 全部通过（各自走完重测后的最终结果；重测全部词取最后一轮）';
   }
 
   function moduleRuleShort(m) {
@@ -2307,8 +2303,11 @@
     var rule = graded
       ? (enabled ? '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮' + (m.retestScope === 'all' ? '·全部词' : '') : '不重测')
       : '浏览，不计分';
-    var finalBox = '<label class="mcheck mfinal"><input type="checkbox" data-module-field="finalVerdict"' +
-      (m.finalVerdict ? ' checked' : '') + '> <span>最终凭据</span></label>';
+    var finalBox = '<label class="mfinal' + (m.finalVerdict ? ' is-on' : '') + '">' +
+      '<input type="checkbox" class="mfinal-input" data-module-field="finalVerdict"' + (m.finalVerdict ? ' checked' : '') + '>' +
+      '<span class="mfinal-box" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M2.4 6.3l2.4 2.4 4.8-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path></svg></span>' +
+      '<span class="mfinal-text"><strong>最终凭据</strong><small>可多选 · 全部通过才算已背</small></span>' +
+      '</label>';
     return '<div class="module-card type-' + m.type + (m.finalVerdict ? ' is-final' : '') + '" data-idx="' + idx + '">' +
       '<div class="module-head">' +
         '<span class="module-index">' + pad2(idx + 1) + '</span>' +
@@ -2349,7 +2348,7 @@
       '<button type="button" class="btn btn-ghost btn-sm module-reset" data-action="module-reset">恢复默认流程</button>' +
     '</div>' +
     '<p class="small muted" style="margin-top:10px">每个模块独立设置重测；错误率 = 错词数 ÷ 本轮词数 × 100%。只有错误率严格大于阈值才会重测，最多重测到次数上限。「重测范围」可选：只测没过的词（每轮只考答错的词），或全部词（每轮重考整批，最终结果以最后一轮为准）。</p>' +
-    '<p class="small muted" style="margin-top:6px">「最终凭据」只能选一个模块，它决定本批哪些词记入「已背」：按该模块走完重测后的最终结果（有重测时取最后一轮结果）为准，不是所有模块都要通过。一个都不选时沿用默认规则：所有计分模块都通过才算背过。背诵模块不计分，视为通过。</p>' +
+    '<p class="small muted" style="margin-top:6px">「最终凭据」可以勾选多个（计分模块与背诵都可以选）：选中的部分<b>全部通过</b>，该词才记入「已背」；每个凭据按它走完重测后的最终结果算（重测范围选「全部词」时取最后一轮）。一个都不选时沿用默认规则：所有计分模块都通过才算背过。背诵模块不计分，视为通过。</p>' +
     '<div class="flow-preview" style="margin-top:12px"><span class="small muted">预览</span>' + flowChipsHtml() + '</div>';
   }
 
@@ -2559,13 +2558,12 @@
       var finalBox = $('[data-module-field="finalVerdict"]', card);
       if (finalBox) {
         finalBox.addEventListener('change', function () {
-          if (finalBox.checked) {
-            /* 最终凭据只能选一个 */
-            curMods.forEach(function (mm) { if (mm !== m) mm.finalVerdict = false; });
-          }
           m.finalVerdict = finalBox.checked;
+          var lab = finalBox.parentNode;
+          if (lab && lab.classList) lab.classList.toggle('is-on', !!m.finalVerdict);
+          card.classList.toggle('is-final', !!m.finalVerdict);
           touch();
-          viewSettings();
+          refreshPreview();
         });
       }
       var scopeSel = $('[data-module-field="retestScope"]', card);
@@ -2771,15 +2769,19 @@
       passedSets.push(finalPassed);
       verdictSets.push({ id: m.id, graded: true, passed: finalPassed });
       completed.push({ module: m, correct: finalPassed.size, wrong: finalWrong.size, retests: retests });
-      prevResult = { label: MODULE_TYPES[m.type], correct: finalPassed.size, wrong: finalWrong.size, retests: retests };
+      var finalMarks = {};
+      finalPassed.forEach(function (no) { finalMarks[no] = 1; });
+      finalWrong.forEach(function (no) { finalMarks[no] = 2; });
+      prevResult = { label: MODULE_TYPES[m.type], correct: finalPassed.size, wrong: finalWrong.size, retests: retests, marks: finalMarks };
     }
 
-    /* 最终凭据：只选一个模块，按它走完重测后的最终结果决定是否记入已背
-       （重测全部词时取最后一轮）；没选时沿用旧规则：所有计分模块都通过。 */
+    /* 最终凭据：可以选多个模块，选中的全部按各自走完重测后的最终结果判定
+       （重测全部词时取最后一轮），全部通过才记入已背；没选时沿用旧规则：所有计分模块都通过。 */
     var finalMods = modules.filter(function (m) { return !!m.finalVerdict; });
-    var finalMod = finalMods.length ? finalMods[finalMods.length - 1] : null;
-    var basis = finalMod
-      ? verdictSets.filter(function (v) { return v.id === finalMod.id; })
+    var finalIds = {};
+    finalMods.forEach(function (m) { finalIds[m.id] = 1; });
+    var basis = finalMods.length
+      ? verdictSets.filter(function (v) { return !!finalIds[v.id]; })
       : verdictSets.filter(function (v) { return v.graded; });
 
     var covered = new Set();
@@ -2791,7 +2793,7 @@
         }
         if (ok) covered.add(no);
       });
-    } else if (!cancelled && !finalMod) {
+    } else if (!cancelled && !finalMods.length) {
       covered = new Set(lib);
     }
 
@@ -3296,8 +3298,10 @@
     var isGroup = isGroupItem(item);
     var showMeaning = isRecite || isSpell || !!a || t.revealed.has(no);
     var showEnglish = isRecite || !isSpell || !!a || t.revealed.has(no);
+    var prevMark = 0;
+    if (isRecite && t.prevResult && t.prevResult.marks) prevMark = t.prevResult.marks[no] || 0;
     var cls = 'wl-row' + (active ? ' is-active' : '') + (a === 1 ? ' is-pass' : a === 2 ? ' is-fail' : '') +
-      (isGroup ? ' is-group' : '');
+      (isGroup ? ' is-group' : '') + (prevMark === 1 ? ' prev-correct' : prevMark === 2 ? ' prev-wrong' : '');
 
     var marks = (isGroup && t.groupMarks) ? (t.groupMarks.get(no) || null) : null;
     var markedCount = 0;
@@ -3432,7 +3436,8 @@
           '<button type="button" class="btn btn-fail btn-sm" data-task="grade" data-value="2">' +
             '<svg class="ic"><use href="#i-x"></use></svg>不会 <span class="kbd">N</span></button>';
       }
-      currentHtml = '<div class="task-bar-current">' +
+      var curPrev = (isRecite && t.prevResult && t.prevResult.marks) ? (t.prevResult.marks[item.no] || 0) : 0;
+      currentHtml = '<div class="task-bar-current' + (curPrev === 1 ? ' prev-correct' : curPrev === 2 ? ' prev-wrong' : '') + '">' +
         '<span class="bar-label">当前</span>' +
         '<strong title="' + esc(item.w) + '">' + esc(item.w) + '</strong>' +
         (!isGroup && item.p ? '<span class="bar-phon">' + esc(item.p) + '</span>' : '') +
@@ -3466,6 +3471,7 @@
       '<span class="prev-ok">对 ' + p.correct + '</span>' +
       '<span class="prev-bad">错 ' + p.wrong + '</span>' +
       (p.retests > 0 ? '<span class="prev-extra">重测 ' + p.retests + ' 轮</span>' : '') +
+      (t.mode === 'recite' && p.marks ? '<span class="prev-marks-hint">词上绿色阴影 = 上一部分答对 · 红色阴影 = 答错</span>' : '') +
       '</div>';
   }
 

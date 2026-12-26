@@ -2523,7 +2523,7 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
   .book-switch .book-pill-name { font-size: 13px; }
 }
 
-/* 最终凭据：流程芯片徽标与模块卡片高亮 */
+/* 最终凭据：流程芯片徽标、精致多选开关与模块卡片高亮 */
 .chip-final {
   padding: 0 4px;
   border: 1px solid rgba(90, 196, 140, 0.42);
@@ -2534,13 +2534,71 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
   line-height: 1.5;
 }
 .module-card.is-final {
-  border-color: rgba(90, 196, 140, 0.35);
-  background: rgba(90, 196, 140, 0.035);
+  border-color: rgba(90, 196, 140, 0.42);
+  border-left-color: #5ac48c;
+  background: linear-gradient(90deg, rgba(90, 196, 140, 0.075), rgba(90, 196, 140, 0.012) 72%);
 }
-.mcheck.mfinal { margin-left: auto; }
-.mcheck.mfinal input[type="checkbox"] { accent-color: #5ac48c; }
-.module-card.is-final .mcheck.mfinal span { color: #96e2ba; }
+.mfinal {
+  position: relative;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+.mfinal:hover { border-color: rgba(90, 196, 140, 0.45); background: rgba(90, 196, 140, 0.06); }
+.mfinal-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.mfinal-box {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #4a5468;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.28);
+  color: #07160d;
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.mfinal-box svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  opacity: 0;
+  transform: scale(0.45) rotate(-8deg);
+  transition: opacity 0.14s ease, transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.4);
+}
+.mfinal:hover .mfinal-box { border-color: #6f7d95; }
+.mfinal-input:focus-visible + .mfinal-box { outline: 2px solid rgba(127, 224, 172, 0.55); outline-offset: 2px; }
+.mfinal-input:checked + .mfinal-box {
+  border-color: #86e6b1;
+  background: linear-gradient(160deg, #8fe9b7, #45ad79);
+  box-shadow: 0 0 0 3px rgba(90, 196, 140, 0.16), 0 0 14px rgba(90, 196, 140, 0.35);
+}
+.mfinal-input:checked + .mfinal-box svg { opacity: 1; transform: scale(1) rotate(0); }
+.mfinal.is-on {
+  border-color: rgba(90, 196, 140, 0.5);
+  background: rgba(90, 196, 140, 0.08);
+  box-shadow: inset 0 0 12px rgba(90, 196, 140, 0.06);
+}
+.mfinal-text { display: flex; flex-direction: column; gap: 1px; line-height: 1.15; }
+.mfinal-text strong { font-size: 11.5px; font-weight: 650; color: var(--text-2); letter-spacing: 0.02em; }
+.mfinal-text small { font-size: 9px; font-weight: 400; color: var(--muted); white-space: nowrap; }
+.mfinal.is-on .mfinal-text strong { color: #a6ecc4; }
+.mfinal.is-on .mfinal-text small { color: #79b895; }
 .mnote { color: var(--muted); font-size: 11px; }
+@media (max-width: 520px) {
+  .mfinal { padding: 4px 10px 4px 5px; }
+  .mfinal-text small { display: none; }
+}
 
 /* ============================================================
    词组逐条判定：每个词组后 ✓ / ✗；复习间隔设置
@@ -2687,3 +2745,52 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
   border-top: 1px dashed var(--line);
 }
 .flow-import .btn { height: 30px; padding: 0 10px; font-size: 11.5px; }
+
+/* ============================================================
+   背诵紧跟在测试之后：上一部分答对 → 绿色阴影，答错 → 红色阴影
+   ============================================================ */
+.wl-row.prev-correct {
+  border-left-color: rgba(90, 196, 140, 0.75);
+  background: linear-gradient(90deg, rgba(90, 196, 140, 0.10), rgba(90, 196, 140, 0.018) 62%, transparent);
+}
+.wl-row.prev-wrong {
+  border-left-color: rgba(226, 112, 126, 0.75);
+  background: linear-gradient(90deg, rgba(226, 112, 126, 0.10), rgba(226, 112, 126, 0.018) 62%, transparent);
+}
+.wl-row.prev-correct .wl-word {
+  padding: 0 5px;
+  margin-left: -5px;
+  border-radius: 6px;
+  background: rgba(90, 196, 140, 0.20);
+  box-shadow: 0 0 0 1px rgba(90, 196, 140, 0.30), 0 0 16px rgba(90, 196, 140, 0.24);
+}
+.wl-row.prev-wrong .wl-word {
+  padding: 0 5px;
+  margin-left: -5px;
+  border-radius: 6px;
+  background: rgba(226, 112, 126, 0.20);
+  box-shadow: 0 0 0 1px rgba(226, 112, 126, 0.30), 0 0 16px rgba(226, 112, 126, 0.24);
+}
+.wl-row.is-active.prev-correct {
+  border-color: rgba(240, 180, 92, 0.42);
+  border-left-color: rgba(90, 196, 140, 0.85);
+  background: linear-gradient(90deg, rgba(240, 180, 92, 0.10), rgba(90, 196, 140, 0.13));
+}
+.wl-row.is-active.prev-wrong {
+  border-color: rgba(240, 180, 92, 0.42);
+  border-left-color: rgba(226, 112, 126, 0.85);
+  background: linear-gradient(90deg, rgba(240, 180, 92, 0.10), rgba(226, 112, 126, 0.13));
+}
+.task-bar-current.prev-correct strong {
+  padding: 0 6px;
+  border-radius: 6px;
+  background: rgba(90, 196, 140, 0.20);
+  box-shadow: 0 0 16px rgba(90, 196, 140, 0.25);
+}
+.task-bar-current.prev-wrong strong {
+  padding: 0 6px;
+  border-radius: 6px;
+  background: rgba(226, 112, 126, 0.20);
+  box-shadow: 0 0 16px rgba(226, 112, 126, 0.25);
+}
+.prev-marks-hint { color: #8d97ab; font-size: 10px; }
