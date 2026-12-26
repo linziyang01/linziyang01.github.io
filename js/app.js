@@ -191,12 +191,42 @@
   function defaultModules() {
     return [
       { id: 'm1', type: 'recite' },
-      { id: 'm2', type: 'recite' },
-      { id: 'm3', type: 'en2zh', retestEnabled: true, retestErrorRate: 10, retestMax: 20 },
-      { id: 'm4', type: 'recite' },
-      { id: 'm5', type: 'en2zh', retestEnabled: true, retestErrorRate: 10, retestMax: 20 },
-      { id: 'm6', type: 'en2zh', retestEnabled: true, retestErrorRate: 10, retestMax: 20 }
+      { id: 'm2', type: 'en2zh', retestEnabled: true, retestErrorRate: 60, retestMax: 1, retestScope: 'wrong' },
+      { id: 'm3', type: 'recite' },
+      { id: 'm4', type: 'en2zh', retestEnabled: true, retestErrorRate: 40, retestMax: 2, retestScope: 'wrong' },
+      { id: 'm5', type: 'recite' },
+      { id: 'm6', type: 'en2zh', retestEnabled: true, retestErrorRate: 50, retestMax: 1, retestScope: 'wrong' },
+      { id: 'm7', type: 'en2zh', retestEnabled: true, retestErrorRate: 25, retestMax: 5, retestScope: 'all', finalVerdict: true }
     ];
+  }
+
+  /* 上一版的默认 6 步流程：未自定义过的旧存档在加载时自动升级为新的默认 7 步 */
+  function legacyDefaultModules() {
+    return [
+      { id: 'm1', type: 'recite' },
+      { id: 'm2', type: 'recite' },
+      { id: 'm3', type: 'en2zh', retestEnabled: true, retestErrorRate: 10, retestMax: 20, retestScope: 'wrong' },
+      { id: 'm4', type: 'recite' },
+      { id: 'm5', type: 'en2zh', retestEnabled: true, retestErrorRate: 10, retestMax: 20, retestScope: 'wrong' },
+      { id: 'm6', type: 'en2zh', retestEnabled: true, retestErrorRate: 10, retestMax: 20, retestScope: 'wrong' }
+    ];
+  }
+
+  function isLegacyDefaultFlow(raw) {
+    if (!Array.isArray(raw)) return false;
+    var a = normalizeModules(raw), b = legacyDefaultModules();
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < b.length; i++) {
+      var x = a[i], y = b[i];
+      if (x.type !== y.type) return false;
+      if (!!x.finalVerdict !== !!y.finalVerdict) return false;
+      if (x.type === 'recite') continue;
+      if ((x.retestEnabled !== false) !== (y.retestEnabled !== false)) return false;
+      if (x.retestErrorRate !== y.retestErrorRate) return false;
+      if (x.retestMax !== y.retestMax) return false;
+      if ((x.retestScope === 'all') !== (y.retestScope === 'all')) return false;
+    }
+    return true;
   }
 
   function clampInt(v, min, max, def) {
@@ -434,6 +464,8 @@
       var arr = src ? src[id] : undefined;
       /* 旧存档只有一份全局 modules：迁移时所有词书先共用这一份，之后可各自修改 */
       if (arr === undefined && Array.isArray(legacyModules)) arr = legacyModules;
+      /* 未自定义过的旧默认 6 步流程：自动升级为新的默认 7 步流程 */
+      if (isLegacyDefaultFlow(arr)) arr = defaultModules();
       o[id] = normalizeModules(arr);
     });
     return o;
