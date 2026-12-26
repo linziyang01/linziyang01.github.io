@@ -181,7 +181,8 @@
   var PHRASE_ITEMS = ITEM_LIST.filter(function (it) { return isGroupItem(it); });
 
   var TOTAL = WORDS.length;
-  var DEFAULT_REVIEW_DAYS = [1, 2, 3, 5, 7, 9, 12, 14, 17, 21];
+  var DEFAULT_REVIEW_DAYS = [1, 3, 5, 9, 14, 21];
+  var LEGACY_DEFAULT_REVIEW_DAYS = [1, 2, 3, 5, 7, 9, 12, 14, 17, 21];
   var STUDY_BATCH = 20;
   var SCREEN_BATCH = 100;
   var STORAGE_KEY = 'vocab3500.web.v1';
@@ -250,6 +251,14 @@
     });
     out.sort(function (a, b) { return a - b; });
     return out;
+  }
+
+  function normalizeDefaultReviewDays(raw) {
+    if (raw === undefined) return DEFAULT_REVIEW_DAYS.slice();
+    var arr = normalizeReviewDays(raw);
+    /* 没改过的旧默认间隔自动升级为新默认；自定义过的保持原样 */
+    var isLegacy = arr.length === LEGACY_DEFAULT_REVIEW_DAYS.length && arr.every(function (v, i) { return v === LEGACY_DEFAULT_REVIEW_DAYS[i]; });
+    return isLegacy ? DEFAULT_REVIEW_DAYS.slice() : arr;
   }
 
   function reviewDays() { return state.settings.reviewDays || []; }
@@ -498,7 +507,7 @@
       autoSpeak: r.autoSpeak !== false,
       onlineAudio: r.onlineAudio !== false,
       book: BOOKS[r.book] ? r.book : 'main',
-      reviewDays: (r.reviewDays === undefined) ? DEFAULT_REVIEW_DAYS.slice() : normalizeReviewDays(r.reviewDays),
+      reviewDays: normalizeDefaultReviewDays(r.reviewDays),
       flows: normalizeFlows(r.flows, r.modules)
     };
   }
@@ -1730,7 +1739,7 @@
           desc: donePrefix + (next
             ? '下一次到期在 ' + esc(fmtDateCN(next.date)) + '（' + (next.days === 1 ? '明天' : next.days + ' 天后') + '）。<br>现在可以去现斩现学，或把生词本清一清。'
             : !reviewDays().length
-              ? '还没有设置复习日：去「设置 → 复习间隔」填写从背生词当天起第几天复习（例如 1, 2, 3, 5, 7）。'
+              ? '还没有设置复习日：去「设置 → 复习间隔」填写从背生词当天起第几天复习（例如 1, 3, 5, 9）。'
               : anchorCount
                 ? '最近的「背生词」记录已经过了全部复习节点（最长 ' + maxDay + ' 天）；重新背过的' + unit + '会从背生词当天重新起算。'
                 : '还没有「背生词」记录；复习排期以背生词当天为起点计算。'),
@@ -2428,7 +2437,11 @@
       '</div>' +
       '<div class="module-opts">' +
         (graded
-          ? '<label class="mcheck"><input type="checkbox" data-module-field="retestEnabled"' + (enabled ? ' checked' : '') + '> <span>未通过时重测</span></label>' +
+          ? '<label class="mretest' + (enabled ? ' is-on' : '') + '">' +
+            '<input type="checkbox" class="mretest-input" data-module-field="retestEnabled"' + (enabled ? ' checked' : '') + '>' +
+            '<span class="mretest-box" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M2.4 6.3l2.4 2.4 4.8-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path></svg></span>' +
+            '<span class="mretest-text"><strong>未通过时重测</strong><small>错超阈值自动重测</small></span>' +
+          '</label>' +
             '<label class="mnum">错误率 &gt; <input type="number" min="0" max="100" step="1" data-module-field="retestErrorRate" value="' +
               (m.retestErrorRate != null ? m.retestErrorRate : 10) + '"' + (enabled ? '' : ' disabled') + '> %</label>' +
             '<label class="mnum">最多 <input type="number" min="0" max="999" step="1" data-module-field="retestMax" value="' +
@@ -2508,7 +2521,7 @@
           '<h2>复习间隔</h2><p>从「背生词」记录当天起算，填写第几天到期复习，可随时手动调整；用逗号、空格或顿号分隔。留空表示不自动安排复习。</p>' +
           '<div class="review-days-row">' +
             '<input type="text" id="review-days" class="review-days-input" inputmode="numeric" autocomplete="off" spellcheck="false" value="' +
-              esc(reviewDays().join(', ')) + '" placeholder="例如 1, 2, 3, 5, 7, 9, 12, 14, 17, 21" aria-label="复习间隔天数">' +
+              esc(reviewDays().join(', ')) + '" placeholder="例如 1, 3, 5, 9, 14, 21" aria-label="复习间隔天数">' +
             '<button type="button" class="btn btn-primary btn-sm" data-action="save-review-days">保存</button>' +
             '<button type="button" class="btn btn-ghost btn-sm" data-action="default-review-days">恢复默认</button>' +
           '</div>' +
@@ -2665,6 +2678,8 @@
       if (check) {
         check.addEventListener('change', function () {
           m.retestEnabled = check.checked;
+          var rl = check.parentNode;
+          if (rl && rl.classList) rl.classList.toggle('is-on', !!m.retestEnabled);
           $$('input[type="number"], select[data-module-field="retestScope"]', card).forEach(function (n) { n.disabled = !check.checked; });
           refreshRule();
           touch();

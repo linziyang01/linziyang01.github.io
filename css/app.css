@@ -2819,3 +2819,66 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
 .wl-phrase.is-ok .wp-en { color: #c9efdb; }
 .wl-phrase.is-bad .wp-en { color: #f3c0c6; }
 .wl-phrase.is-ok .wp-zh, .wl-phrase.is-bad .wp-zh { color: var(--text-2); }
+
+/* ============================================================
+   「未通过时重测」复选框：与最终凭据同风格的精致胶囊开关（青蓝配色）
+   ============================================================ */
+.mretest {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px 4px 5px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+.mretest:hover { border-color: rgba(95, 212, 232, 0.45); background: rgba(95, 212, 232, 0.06); }
+.mretest-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.mretest-box {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #4a5468;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.28);
+  color: #041317;
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.mretest-box svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  opacity: 0;
+  transform: scale(0.45) rotate(-8deg);
+  transition: opacity 0.14s ease, transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.4);
+}
+.mretest:hover .mretest-box { border-color: #6f7d95; }
+.mretest-input:focus-visible + .mretest-box { outline: 2px solid rgba(95, 212, 232, 0.55); outline-offset: 2px; }
+.mretest-input:checked + .mretest-box {
+  border-color: #8cebf8;
+  background: linear-gradient(160deg, #8cebf8, #3eaec4);
+  box-shadow: 0 0 0 3px rgba(95, 212, 232, 0.16), 0 0 14px rgba(95, 212, 232, 0.32);
+}
+.mretest-input:checked + .mretest-box svg { opacity: 1; transform: scale(1) rotate(0); }
+.mretest.is-on {
+  border-color: rgba(95, 212, 232, 0.48);
+  background: rgba(95, 212, 232, 0.08);
+  box-shadow: inset 0 0 12px rgba(95, 212, 232, 0.06);
+}
+.mretest-text { display: flex; flex-direction: column; gap: 1px; line-height: 1.15; }
+.mretest-text strong { font-size: 11.5px; font-weight: 650; color: var(--text-2); letter-spacing: 0.02em; }
+.mretest-text small { font-size: 9px; font-weight: 400; color: var(--muted); white-space: nowrap; }
+.mretest.is-on .mretest-text strong { color: #a6ebf7; }
+.mretest.is-on .mretest-text small { color: #74c4d4; }
+@media (max-width: 520px) {
+  .mretest { padding: 4px 10px 4px 5px; }
+  .mretest-text small { display: none; }
+}
