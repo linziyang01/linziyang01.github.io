@@ -1915,3 +1915,53 @@ body.task-open .toast-root {
 }
 .bar-speak:hover { color: var(--accent); border-color: rgba(240, 180, 92, 0.35); background: var(--accent-soft); }
 .bar-speak .ic { width: 14px; height: 14px; }
+
+/* ============================================================
+   剪贴板存档：粘贴导入弹窗
+   ============================================================ */
+
+.modal {
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+}
+
+.modal-wide {
+  width: min(580px, 100%);
+}
+
+.import-area {
+  display: block;
+  width: 100%;
+  min-height: 160px;
+  margin-top: 14px;
+  padding: 12px 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: #0b0f16;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  resize: vertical;
+}
+.import-area:focus {
+  outline: none;
+  border-color: rgba(240, 180, 92, 0.6);
+  box-shadow: 0 0 0 3px rgba(240, 180, 92, 0.1);
+}
+.import-area::placeholder { color: #4f5666; }
+
+.modal-hint {
+  min-height: 18px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.modal-hint.is-bad { color: #f0a5ae; }
+.modal-hint.is-good { color: #96e2ba; }
+
+@media (max-width: 600px) {
+  .import-area { font-size: 16px; min-height: 140px; }
+  .modal-wide .modal-actions { flex-wrap: wrap; }
+}

@@ -1473,11 +1473,19 @@
         '<section class="panel settings-panel">' +
           '<h2>数据</h2><p>进度保存在当前浏览器的 localStorage，不会上传到任何服务器。</p>' +
           '<div class="setting-row">' +
-            '<div class="setting-copy"><strong>备份进度</strong><span>导出 JSON，可在另一台设备导入</span></div>' +
-            '<button type="button" class="btn btn-ghost btn-sm" data-action="backup">导出备份</button>' +
+            '<div class="setting-copy"><strong>复制存档到剪贴板</strong><span>把当前全部进度复制成 JSON 文本，可直接粘贴到另一台设备</span></div>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-action="copy-backup">复制存档</button>' +
           '</div>' +
           '<div class="setting-row">' +
-            '<div class="setting-copy"><strong>导入进度</strong><span>选择之前导出的备份文件</span></div>' +
+            '<div class="setting-copy"><strong>粘贴导入存档</strong><span>打开输入框，粘贴之前复制的 JSON 后覆盖当前进度</span></div>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-action="paste-import">粘贴导入</button>' +
+          '</div>' +
+          '<div class="setting-row">' +
+            '<div class="setting-copy"><strong>导出备份文件</strong><span>下载 JSON 文件，方便离线保存或发给别人</span></div>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-action="backup">导出文件</button>' +
+          '</div>' +
+          '<div class="setting-row">' +
+            '<div class="setting-copy"><strong>从文件导入</strong><span>选择之前导出的备份 JSON 文件</span></div>' +
             '<button type="button" class="btn btn-ghost btn-sm" data-action="import">选择文件</button>' +
           '</div>' +
           '<div class="setting-row">' +
@@ -2333,35 +2341,22 @@
     }, null, 2);
   }
 
-  async function importBackup(file) {
-    var text;
-    try {
-      text = await file.text();
-    } catch (e) {
-      toast('读取文件失败', 'bad');
-      return;
-    }
+  function parseBackupText(text) {
+    var raw = String(text == null ? '' : text).replace(/^\uFEFF/, '').trim();
+    if (!raw) return null;
     var d;
-    try {
-      d = JSON.parse(text);
-    } catch (e) {
-      toast('不是有效的 JSON 备份', 'bad');
-      return;
-    }
-    if (!d || !Array.isArray(d.slashed) || !Array.isArray(d.unslashed)) {
-      toast('备份格式不正确', 'bad');
-      return;
-    }
+    try { d = JSON.parse(raw); } catch (e) { return null; }
+    if (!d || typeof d !== 'object' || !Array.isArray(d.slashed) || !Array.isArray(d.unslashed)) return null;
+    return d;
+  }
 
-    var ok = await confirmDialog({
-      title: '导入这份备份？',
-      body: '将覆盖当前进度：已斩 ' + d.slashed.length + ' · 生词本 ' + d.unslashed.length +
-        ' · 记录 ' + ((d.records || []).length) + ' 条。',
-      confirmText: '覆盖导入',
-      danger: true
-    });
-    if (!ok) return;
+  function backupSummary(d) {
+    return '已斩 ' + d.slashed.length + ' 词 · 生词本 ' + d.unslashed.length + ' 词 · 本轮已背 ' +
+      (Array.isArray(d.recited) ? d.recited.length : 0) + ' 词 · 记录 ' +
+      (Array.isArray(d.records) ? d.records.length : 0) + ' 条';
+  }
 
+  function applyBackupData(d) {
     state.slashed = new Set(d.slashed.filter(isNum));
     state.unslashed = new Set(d.unslashed.filter(isNum));
     state.recited = new Set((d.recited || []).filter(isNum));
@@ -2370,9 +2365,154 @@
     var rate = Number(state.settings.rate);
     state.settings.rate = (rate >= 0.5 && rate <= 2) ? rate : 1;
     touch();
+  }
+
+  function finishImport() {
+    if (location.hash === '#/home' || location.hash === '' || location.hash === '#/') render();
+    else location.hash = '#/home';
+  }
+
+  function copyProgress() {
+    copyText(backupJSON());
+  }
+
+  async function importBackup(file) {
+    var text;
+    try {
+      text = await file.text();
+    } catch (e) {
+      toast('读取文件失败', 'bad');
+      return;
+    }
+    var d = parseBackupText(text);
+    if (!d) {
+      toast('不是有效的存档：需要包含 slashed / unslashed 数组', 'bad');
+      return;
+    }
+
+    var ok = await confirmDialog({
+      title: '导入这份备份？',
+      body: '将覆盖当前进度：' + esc(backupSummary(d)) + '。',
+      confirmText: '覆盖导入',
+      danger: true
+    });
+    if (!ok) return;
+
+    applyBackupData(d);
     toast('备份已导入', 'good');
-    location.hash = '#/home';
-    render();
+    finishImport();
+  }
+
+  function openPasteImport() {
+    var root = $('#modal-root');
+    root.innerHTML =
+      '<div class="modal-backdrop">' +
+        '<div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="paste-title">' +
+          '<h2 id="paste-title">粘贴导入存档</h2>' +
+          '<p>把之前「复制存档」得到的 JSON 粘贴到下面。导入会覆盖当前全部进度，建议先复制一份当前存档。</p>' +
+          '<textarea class="import-area" id="import-text" rows="8" spellcheck="false" autocomplete="off" placeholder="在这里粘贴存档 JSON…"></textarea>' +
+          '<p class="modal-hint" id="import-hint">可以直接 Ctrl+V 粘贴，或点「读取剪贴板」。</p>' +
+          '<div class="modal-actions">' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="import-read">读取剪贴板</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="import-cancel">取消</button>' +
+            '<button type="button" class="btn btn-primary btn-sm" id="import-ok">导入</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    var ta = $('#import-text');
+    var hint = $('#import-hint');
+    var okBtn = $('#import-ok');
+    var pending = null;
+
+    function setHint(text, cls) {
+      hint.textContent = text;
+      hint.className = 'modal-hint' + (cls ? ' ' + cls : '');
+    }
+
+    function resetPending() {
+      pending = null;
+      okBtn.textContent = '导入';
+      okBtn.className = 'btn btn-primary btn-sm';
+      setHint('可以直接 Ctrl+V 粘贴，或点「读取剪贴板」。', '');
+    }
+
+    function close() {
+      document.removeEventListener('keydown', onKey);
+      root.innerHTML = '';
+    }
+
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      }
+    }
+
+    function readClipboard() {
+      if (!navigator.clipboard || !navigator.clipboard.readText) {
+        setHint('当前浏览器不支持直接读取剪贴板，请点输入框后按 Ctrl+V 粘贴。', 'is-bad');
+        ta.focus();
+        return;
+      }
+      navigator.clipboard.readText().then(function (t) {
+        if (!t || !t.trim()) {
+          setHint('剪贴板里没有文本，请先复制存档。', 'is-bad');
+          return;
+        }
+        ta.value = t;
+        resetPending();
+        setHint('已读取剪贴板内容，点「导入」继续。', 'is-good');
+        ta.focus();
+      }).catch(function () {
+        setHint('读取剪贴板被拒绝，请点输入框后按 Ctrl+V 粘贴。', 'is-bad');
+        ta.focus();
+      });
+    }
+
+    ta.addEventListener('input', resetPending);
+    $('#import-read').addEventListener('click', readClipboard);
+    $('#import-cancel').addEventListener('click', close);
+    okBtn.addEventListener('click', function () {
+      if (pending) {
+        var d = pending;
+        close();
+        applyBackupData(d);
+        toast('存档已导入', 'good');
+        finishImport();
+        return;
+      }
+      var d = parseBackupText(ta.value);
+      if (!d) {
+        pending = null;
+        okBtn.textContent = '导入';
+        okBtn.className = 'btn btn-primary btn-sm';
+        setHint('不是有效的存档 JSON：需要包含 slashed 和 unslashed 两个数组。', 'is-bad');
+        return;
+      }
+      pending = d;
+      okBtn.textContent = '确认覆盖';
+      okBtn.className = 'btn btn-danger btn-sm';
+      setHint('将覆盖当前进度：' + backupSummary(d) + '。再点一次「确认覆盖」。', 'is-bad');
+    });
+
+    root.querySelector('.modal-backdrop').addEventListener('click', function (e) {
+      if (e.target === e.currentTarget) close();
+    });
+    document.addEventListener('keydown', onKey);
+
+    setTimeout(function () {
+      ta.focus();
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        navigator.clipboard.readText().then(function (t) {
+          if (t && t.trim() && !ta.value) {
+            ta.value = t;
+            resetPending();
+            setHint('已自动读取剪贴板内容，点「导入」继续。', 'is-good');
+          }
+        }).catch(function () { /* 自动读取失败时留给手动粘贴 */ });
+      }
+    }, 60);
   }
 
   async function resetSeed() {
@@ -2506,6 +2646,12 @@
             if (r.ok) toast(r.engine === 'online' ? '在线发音正常' : '系统语音正常', 'good');
             else toast('朗读失败：系统语音和在线发音都不可用', 'bad');
           });
+          break;
+        case 'copy-backup':
+          copyProgress();
+          break;
+        case 'paste-import':
+          openPasteImport();
           break;
         case 'backup':
           download('vocab3500-backup-' + todayISO() + '.json', backupJSON());
