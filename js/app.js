@@ -12,32 +12,150 @@
   var RAW_PHRASES = Array.isArray(window.PHRASE_GROUPS) ? window.PHRASE_GROUPS : [];
   var SEED = window.SEED || { slashed: [], unslashed: [], recited: [], records: [] };
 
-  var WORDS = BANK.map(function (row, i) {
-    return { no: i + 1, book: 'main', kind: 'word', w: row[0], p: row[1], e: row[2], imp: !!row[3] };
-  });
+  /* 词库与词书：一本书里可以同时包含单词与词组。
+     - 单词 / 不捆绑的单个词组：各算 1 条
+     - 捆绑词组（bound !== false）：整组算 1 条（group），组内逐词组测试、整组结算
+     - 词书由 window.BOOK_CONFIG（data/books.js）配置；未配置时用默认两本书 */
+  var ITEM_MAP = new Map();
+  var ITEM_LIST = [];
+  var BOOKS = {};
+  var BOOK_IDS = [];
+  var CUSTOM_SEQ = 30000;
 
-  var PHRASE_ITEMS = RAW_PHRASES.map(function (g, i) {
-    var no = (typeof g.id === 'number' && g.id > 0) ? g.id : (10001 + i);
-    var phrases = (g.phrases || []).map(function (p) {
-      return { w: String(p[0] || ''), p: String(p[1] || ''), e: String(p[2] || '') };
-    });
-    var title = String(g.title || ('词组 ' + (i + 1)));
-    return {
-      no: no, book: 'phrases', kind: 'group', type: 'group', title: title,
+  function nextCustomId() { CUSTOM_SEQ++; return CUSTOM_SEQ; }
+
+  function normalizePhraseRow(p) {
+    if (Array.isArray(p)) return { w: String(p[0] || ''), p: String(p[1] || ''), e: String(p[2] || ''), id: 0 };
+    if (p && typeof p === 'object') {
+      return {
+        w: String(p.w || p[0] || ''), p: String(p.p || p[1] || ''), e: String(p.e || p[2] || ''),
+        id: (typeof p.id === 'number' && p.id > 0) ? p.id : 0
+      };
+    }
+    return { w: String(p || ''), p: '', e: '', id: 0 };
+  }
+
+  function phraseRowsOf(g) {
+    return (g.phrases || []).map(normalizePhraseRow).filter(function (x) { return x.w; });
+  }
+
+  function registerItem(it, bookId) {
+    var exist = ITEM_MAP.get(it.no);
+    if (exist) {
+      if (exist.books.indexOf(bookId) < 0) exist.books.push(bookId);
+      return exist;
+    }
+    it.books = [bookId];
+    it.book = bookId;
+    ITEM_MAP.set(it.no, it);
+    ITEM_LIST.push(it);
+    return it;
+  }
+
+  function addPhraseGroup(g, idx, bookId, push, custom) {
+    var gid = (typeof g.id === 'number' && g.id > 0) ? g.id : (custom ? nextCustomId() : (10001 + idx));
+    var phrases = phraseRowsOf(g);
+    if (!phrases.length) return;
+    if (g.bound === false) {
+      phrases.forEach(function (ph, k) {
+        var no = ph.id ? ph.id : (gid * 1000 + k + 1);
+        push(registerItem({
+          no: no, kind: 'phrase', type: 'word', w: ph.w, p: ph.p, e: ph.e, imp: false,
+          bound: false, groupNo: gid
+        }, bookId));
+      });
+      return;
+    }
+    var title = String(g.title || ('词组 ' + gid));
+    push(registerItem({
+      no: gid, kind: 'group', type: 'group', title: title,
       w: title, p: '', e: phrases.map(function (x) { return x.w + ' ' + x.e; }).join('；'),
-      imp: false, phrases: phrases
-    };
-  });
+      imp: false, bound: true,
+      phrases: phrases.map(function (x) { return { w: x.w, p: x.p, e: x.e }; })
+    }, bookId));
+  }
 
-  var ALL_ITEMS = WORDS.concat(PHRASE_ITEMS);
-  var ITEM_MAP = new Map(ALL_ITEMS.map(function (it) { return [it.no, it]; }));
+  function buildBooks(configList) {
+    (configList || []).forEach(function (cfg, bi) {
+      if (!cfg || typeof cfg !== 'object') return;
+      var id = String(cfg.id || ('book' + (bi + 1)));
+      if (BOOKS[id]) return;
+      var items = [];
+      function push(it) { if (it && items.indexOf(it) < 0) items.push(it); }
+
+      if (cfg.words) {
+        BANK.forEach(function (row, i) {
+          push(registerItem({
+            no: i + 1, kind: 'word', type: 'word',
+            w: String(row[0] || ''), p: String(row[1] || ''), e: String(row[2] || ''), imp: !!row[3]
+          }, id));
+        });
+      }
+
+      if (cfg.phrases === true) {
+        RAW_PHRASES.forEach(function (g, i) { addPhraseGroup(g, i, id, push, false); });
+      } else if (Array.isArray(cfg.phrases)) {
+        cfg.phrases.forEach(function (ref, ri) {
+          if (typeof ref === 'number') {
+            for (var k = 0; k < RAW_PHRASES.length; k++) {
+              var g = RAW_PHRASES[k];
+              var gid = (typeof g.id === 'number' && g.id > 0) ? g.id : (10001 + k);
+              if (gid === ref) { addPhraseGroup(g, k, id, push, false); break; }
+            }
+          } else if (ref && typeof ref === 'object') {
+            addPhraseGroup(ref, ri, id, push, true);
+          }
+        });
+      }
+
+      (cfg.items || []).forEach(function (entry, ei) {
+        if (!entry) return;
+        if (Array.isArray(entry)) {
+          push(registerItem({
+            no: nextCustomId(), kind: 'word', type: 'word',
+            w: String(entry[0] || ''), p: String(entry[1] || ''), e: String(entry[2] || ''), imp: !!entry[3]
+          }, id));
+          return;
+        }
+        if (typeof entry === 'object') {
+          if (entry.phrases || entry.bound !== undefined || entry.title) {
+            addPhraseGroup(entry, ei, id, push, true);
+          } else {
+            var wno = (typeof entry.id === 'number' && entry.id > 0) ? entry.id : nextCustomId();
+            push(registerItem({
+              no: wno, kind: 'word', type: 'word',
+              w: String(entry.w || entry.word || ''), p: String(entry.p || entry.phonetic || ''), e: String(entry.e || entry.meaning || ''), imp: !!entry.imp
+            }, id));
+          }
+        }
+      });
+
+      BOOKS[id] = {
+        id: id,
+        name: String(cfg.name || id),
+        short: String(cfg.short || cfg.name || id),
+        desc: String(cfg.desc || ''),
+        unit: String(cfg.unit || '条'),
+        items: items,
+        hasGroups: items.some(isGroupItem),
+        hasWords: items.some(function (it) { return it.kind !== 'group'; })
+      };
+      BOOK_IDS.push(id);
+    });
+  }
+
+  var FALLBACK_BOOKS = [
+    { id: 'main', name: '3500 词', short: '3500 词', desc: '3,824 个课标单词', unit: '词', words: true, phrases: false },
+    { id: 'phrases', name: '常用词组', short: '常用词组', desc: '29 组相似词组，可捆绑可拆开', unit: '组', words: false, phrases: true }
+  ];
+
+  buildBooks(Array.isArray(window.BOOK_CONFIG) && window.BOOK_CONFIG.length ? window.BOOK_CONFIG : FALLBACK_BOOKS);
+  if (!BOOK_IDS.length) buildBooks(FALLBACK_BOOKS);
+
+  var ALL_ITEMS = ITEM_LIST;
   var WORD_MAP = ITEM_MAP;
-
-  var BOOKS = {
-    main: { id: 'main', name: '3500 词', short: '3500 词', desc: '3,824 个课标单词', items: WORDS },
-    phrases: { id: 'phrases', name: '常用词组', short: '常用词组', desc: '29 组相似词组，捆绑记忆', items: PHRASE_ITEMS }
-  };
-  var BOOK_IDS = ['main', 'phrases'];
+  var WORDS = ITEM_LIST.filter(function (it) { return it.kind === 'word'; });
+  var PHRASE_ITEMS = ITEM_LIST.filter(function (it) { return isGroupItem(it); });
 
   var TOTAL = WORDS.length;
   var DEFAULT_REVIEW_DAYS = [1, 2, 3, 5, 7, 9, 12, 14, 17, 21];
@@ -231,15 +349,26 @@
   function activeItems() { return activeBook().items; }
   function bookTotal() { return activeItems().length; }
   function bookName(id) { return BOOKS[id] ? BOOKS[id].name : id; }
-  function itemInBook(no, book) { var it = ITEM_MAP.get(no); return !!it && it.book === (book || activeBookId()); }
+  function bookUnit(id) {
+    var b = BOOKS[id || activeBookId()];
+    return (b && b.unit) || '词';
+  }
+  function itemInBook(no, book) {
+    var it = ITEM_MAP.get(no);
+    return !!it && it.books.indexOf(book || activeBookId()) >= 0;
+  }
   function inferBook(ids) {
-    var hasMain = false, hasPhrase = false;
+    var counts = {};
     (ids || []).forEach(function (no) {
       var it = ITEM_MAP.get(no);
       if (!it) return;
-      if (it.book === 'phrases') hasPhrase = true; else hasMain = true;
+      it.books.forEach(function (b) { counts[b] = (counts[b] || 0) + 1; });
     });
-    return (hasPhrase && !hasMain) ? 'phrases' : 'main';
+    var best = '', n = 0;
+    BOOK_IDS.forEach(function (b) {
+      if ((counts[b] || 0) > n) { n = counts[b]; best = b; }
+    });
+    return best || BOOK_IDS[0] || 'main';
   }
   function hashStr(s) {
     var h = 2166136261;
@@ -1213,7 +1342,7 @@
       return '<button type="button" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" class="book-pill' + (on ? ' is-active' : '') +
         '" data-action="switch-book" data-book="' + id + '">' +
         '<span class="book-pill-name">' + esc(b.name) + '</span>' +
-        '<span class="book-pill-meta">' + fmtNum(b.items.length) + ' ' + (id === 'phrases' ? '组' : '词') + '</span></button>';
+        '<span class="book-pill-meta">' + fmtNum(b.items.length) + ' ' + (b.unit || '条') + '</span></button>';
     }).join('') + '</div>';
   }
 
@@ -1268,7 +1397,7 @@
     var d = new Date();
     var dateLine = d.getFullYear() + ' 年 ' + (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日 · ' + weekdayCN(todayISO());
 
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     var todayTitle, todayDesc, primary, secondary;
     if (due > 0) {
       todayTitle = '先清掉 ' + due + ' 个到期复习';
@@ -1281,10 +1410,10 @@
       primary = { href: '#/recite', label: '开始背生词' };
       secondary = { href: '#/learn', label: '现斩现学' };
     } else {
-      todayTitle = book === 'phrases' ? '词库里还有 ' + pool + ' 组新词组' : '词库里还有 ' + fmtNum(pool) + ' 个新词';
+      todayTitle = '词库里还有 ' + fmtNum(pool) + ' ' + unit + '待学';
       todayDesc = '现斩现学：先斩掉已经会的，不会的进生词本，再从里面抽 20 个按流程背。';
       primary = { href: '#/learn', label: '开始现斩现学' };
-      secondary = book === 'phrases' ? { href: '#/phrases', label: '词组专练' } : { href: '#/slash', label: '只斩不背' };
+      secondary = book.hasGroups ? { href: '#/phrases', label: '词组专练' } : { href: '#/slash', label: '只斩不背' };
     }
 
     var recent = state.records.filter(function (r) { return r.book === book; }).slice().sort(cmpDesc).slice(0, 5);
@@ -1297,7 +1426,7 @@
         '<span>' + esc(fmtDateCN(r.date)) + ' ' + esc(r.time) + ' · ' + esc(r.id) + esc(tags) + '</span></div>' +
         '<div class="recent-meta"><b>' + relativeDays(daysBetween(r.date, todayISO())) + '</b></div>' +
         '</a>';
-    }).join('') : '<div class="empty" style="border:0;padding:26px 10px"><p>还没有学习记录，先开一批' + (book === 'phrases' ? '词组' : '新词') + '吧。</p></div>';
+    }).join('') : '<div class="empty" style="border:0;padding:26px 10px"><p>还没有学习记录，先开一批' + (book.hasWords ? '新词' : '词组') + '吧。</p></div>';
 
     setView(
       '<section class="hello">' +
@@ -1383,7 +1512,7 @@
   function viewLearnIntro() {
     var pool = newPool();
     var a = arrange();
-    var unit = activeBookId() === 'phrases' ? '组' : '词';
+    var unit = bookUnit(activeBookId());
     if (!pool.length) {
       setView(pageHead('现斩现学', '先斩后学：会的直接斩掉，不会的进生词本，再当场背一批。') +
         emptyState({
@@ -1432,7 +1561,7 @@
   function viewReviewIntro() {
     var a = arrange();
     var dueIds = Array.from(a.due);
-    var unit = activeBookId() === 'phrases' ? '组' : '词';
+    var unit = bookUnit(activeBookId());
     var preview = dueIds.slice(0, 8).map(function (no) {
       var it = ITEM_MAP.get(no);
       return it ? '<span class="badge">' + esc(it.w) + '</span>' : '';
@@ -1486,7 +1615,7 @@
 
   function viewSlashIntro() {
     var pool = newWordPoolForSlash();
-    var unit = activeBookId() === 'phrases' ? '组' : '词';
+    var unit = bookUnit(activeBookId());
     if (!pool.length) {
       setView(pageHead('斩！', '批量初筛：只分类，不背。') +
         emptyState({
@@ -1529,7 +1658,7 @@
 
   function viewReciteIntro() {
     var book = activeBookId();
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     var pool = activeItems().filter(function (it) {
       return state.unslashed.has(it.no) && !state.recited.has(it.no);
     }).map(function (it) { return it.no; });
@@ -1587,7 +1716,7 @@
 
   function viewReslashIntro() {
     var book = activeBookId();
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     var count = countActiveSet(state.unslashed);
     if (!count) {
       setView(pageHead('重斩生词', '把生词本重新过一遍，会的毕业。') +
@@ -1708,7 +1837,7 @@
 
   function viewWordbook() {
     var items = activeItems().filter(function (it) { return state.unslashed.has(it.no); });
-    var unit = activeBookId() === 'phrases' ? '组' : '词';
+    var unit = bookUnit(activeBookId());
     if (!items.length) {
       setView(pageHead('生词本', '管理当前词书里所有「不会」的' + unit + '。') +
         emptyState({
@@ -1729,7 +1858,7 @@
 
   function viewSlashed() {
     var items = activeItems().filter(function (it) { return state.slashed.has(it.no); });
-    var unit = activeBookId() === 'phrases' ? '组' : '词';
+    var unit = bookUnit(activeBookId());
     if (!items.length) {
       setView(pageHead('已斩列表', '查看和管理当前词书里已经斩掉的' + unit + '。') +
         emptyState({
@@ -1749,17 +1878,27 @@
   }
 
   function viewPhrases() {
-    if (activeBookId() !== 'phrases') {
-      setView(pageHead('词组专练', '相似词组捆绑记忆：组内分别打乱，身份操作以整组为单位。') +
-        '<div class="panel" style="padding:26px;text-align:center">' +
-          '<div class="empty-ico" style="margin:0 auto 14px"><svg class="ic"><use href="#i-grid"></use></svg></div>' +
-          '<h2 style="font-size:18px">切换到「常用词组」词书</h2>' +
-          '<p class="muted" style="margin:8px auto 18px;max-width:460px;font-size:13px">词组专练只对词组词书生效。切换后，首页、现斩现学、背生词、记录都会只显示词组的内容；3500 词进度不会丢失。</p>' +
-          '<button type="button" class="btn btn-primary" data-action="switch-book" data-book="phrases">切换到常用词组</button>' +
-        '</div>');
+    var book = activeBook();
+    var groups = activeItems().filter(function (it) { return isGroupItem(it); });
+    if (!groups.length) {
+      var other = BOOK_IDS.filter(function (id) { return id !== book.id && BOOKS[id].hasGroups; })[0];
+      setView(pageHead('词组专练', '当前词书里没有捆绑词组。') +
+        emptyState({
+          icon: '#i-grid',
+          title: '这本书里没有捆绑词组',
+          desc: other
+            ? '你可以给当前词书加上词组（在 data/phrases.js 里按 bound: true 捆绑），或切换到「' + esc(BOOKS[other].name) + '」。'
+            : '在 data/books.js 里给词书加上 phrases，并把词组组的 bound 设为 true 即可捆绑。',
+          action: other ? { href: '#', label: '切换到' + BOOKS[other].name } : null
+        }));
+      var btn = document.querySelector('#view .empty .btn');
+      if (btn && other) {
+        btn.setAttribute('data-action', 'switch-book');
+        btn.setAttribute('data-book', other);
+        btn.setAttribute('href', 'javascript:void(0)');
+      }
       return;
     }
-    var groups = PHRASE_ITEMS;
     var cards = groups.map(function (it) {
       var ordered = shuffle(it.phrases.map(function (_, k) { return k; })).map(function (k) { return it.phrases[k]; });
       return '<article class="panel phrase-card" data-no="' + it.no + '">' +
@@ -1780,7 +1919,7 @@
       '</article>';
     }).join('');
     setView(
-      pageHead('词组专练', '29 组相似词组。每组的几个词组捆绑成一个整体：背诵 / 测试时组内分别打乱；加入生词本、已斩、已背时整组一起操作。') +
+      pageHead('词组专练', '当前词书共 ' + groups.length + ' 组捆绑词组。每组是一个整体：背诵 / 测试时组内分别打乱；测试逐词组判 ✓ / ✗，只要有一个 ✗ 整组算错；加入生词本、已斩、已背时整组一起操作。') +
       '<div class="phrase-grid">' + cards + '</div>'
     );
   }
@@ -1833,7 +1972,7 @@
       var has = s.records > 0;
       return '<div class="panel rec-cat rec-cat-' + t + '">' +
         '<div class="rec-cat-top">' + badge(t) + '<span class="rec-cat-count">' + fmtNum(s.records) + ' 条记录</span></div>' +
-        '<strong class="rec-cat-num">' + fmtNum(s.words) + '</strong><span class="rec-cat-unit">' + esc(activeBookId() === 'phrases' ? '组' : '词') + ' · ' + s.days + ' 天</span>' +
+        '<strong class="rec-cat-num">' + fmtNum(s.words) + '</strong><span class="rec-cat-unit">' + esc(bookUnit(activeBookId())) + ' · ' + s.days + ' 天</span>' +
         '<div class="rec-cat-actions">' +
           '<a class="btn btn-ghost btn-sm" href="#/records/' + t + '">查看记录</a>' +
           (has ? '<button type="button" class="btn btn-soft btn-sm" data-action="retest-type" data-type="' + t + '">重测本类</button>' : '') +
@@ -1860,7 +1999,7 @@
     var totalWords = {};
     recs.forEach(function (r) { r.ids.forEach(function (no) { totalWords[no] = 1; }); });
     var totalCount = Object.keys(totalWords).length;
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
 
     var listHtml;
     if (!dates.length) {
@@ -1905,7 +2044,7 @@
     var ids = {};
     recs.forEach(function (r) { r.ids.forEach(function (no) { ids[no] = 1; }); });
     var count = Object.keys(ids).length;
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     if (!recs.length) {
       setView(pageHead('记录明细', typeName(type) + ' · ' + esc(fmtDateCN(date))) +
         emptyState({ icon: '#i-chart', title: '这一天没有记录', desc: '可能已被清理，或链接里的日期不正确。', action: { href: '#/records/' + type, label: '返回列表' } }));
@@ -1949,7 +2088,7 @@
   function viewRecordDetail(type, date, recordId) {
     var r = recordById(recordId);
     var book = activeBookId();
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     if (!r || r.type !== type || r.date !== date) {
       setView(pageHead('记录明细', '没有找到这条记录') +
         emptyState({ icon: '#i-chart', title: '记录不存在', desc: '记录编号可能已被清理或链接不正确。', action: { href: '#/records', label: '返回记录首页' } }));
@@ -2025,8 +2164,7 @@
   }
 
   function viewExport() {
-    var isPhrases = activeBookId() === 'phrases';
-    var unit = isPhrases ? '组' : '词';
+    var unit = bookUnit(activeBookId());
     var opts = [
       [1, '全部未斩的' + unit, '包含生词本和正在复习的' + unit],
       [2, '仅从未学过的' + unit, '不在已斩、也不在复习周期里'],
@@ -2121,7 +2259,7 @@
     var st = speechStatus();
     var voiceNote = speechNoteText();
     var book = activeBookId();
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
 
     setView(
       pageHead('设置', '词书、背生词流程、朗读、数据与进度管理。') +
@@ -2135,7 +2273,7 @@
             return '<button type="button" class="book-pill' + (on ? ' is-active' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') +
               '" data-action="switch-book" data-book="' + id + '">' +
               '<span class="book-pill-name">' + esc(b.name) + '</span>' +
-              '<span class="book-pill-meta">' + fmtNum(b.items.length) + (id === 'phrases' ? ' 组' : ' 词') + ' · ' + esc(b.desc) + '</span></button>';
+              '<span class="book-pill-meta">' + fmtNum(b.items.length) + ' ' + (b.unit || '条') + ' · ' + esc(b.desc) + '</span></button>';
           }).join('') + '</div>' +
           '<p class="small muted" style="margin-top:10px">当前：' + esc(bookName(book)) + '，已斩 ' + countActiveSet(state.slashed) + ' / 生词本 ' + countActiveSet(state.unslashed) +
             ' / 本轮已背 ' + countActiveSet(state.recited) + '（单位：' + unit + '）</p>' +
@@ -2500,7 +2638,7 @@
 
   async function flowLearn() {
     var book = activeBookId();
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     var pool = newPool();
     if (!pool.length) { toast('没有可现斩现学的' + unit + '了', 'bad'); return; }
 
@@ -2532,7 +2670,7 @@
   }
 
   function showLearnResult(screen, batch, cycle, book) {
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     var remain = reciteRemain();
     var note = '';
     var stats;
@@ -2582,7 +2720,7 @@
 
   async function flowReview() {
     var book = activeBookId();
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     var ids = Array.from(arrange().due);
     if (!ids.length) { toast('今天没有到期的复习', 'bad'); return; }
     var start = nowParts();
@@ -2625,7 +2763,7 @@
 
   async function flowSlash() {
     var book = activeBookId();
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     var ids = newWordPoolForSlash();
     if (!ids.length) { toast('没有待分类的' + unit + '了', 'bad'); return; }
     var start = nowParts();
@@ -2663,7 +2801,7 @@
 
   async function flowRecite() {
     var book = activeBookId();
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     var pool = activeItems().filter(function (it) {
       return state.unslashed.has(it.no) && !state.recited.has(it.no);
     }).map(function (it) { return it.no; });
@@ -2696,7 +2834,7 @@
 
   async function flowReslash() {
     var book = activeBookId();
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     var ids = activeItems().filter(function (it) { return state.unslashed.has(it.no); }).map(function (it) { return it.no; });
     if (!ids.length) { toast('生词本是空的', 'bad'); return; }
     var start = nowParts();
@@ -2758,7 +2896,7 @@
     if (!list.length) { toast('这些记录里没有可重测的词', 'bad'); return; }
 
     var book = recs[0].book || activeBookId();
-    var unit = book === 'phrases' ? '组' : '词';
+    var unit = bookUnit(book);
     var start = nowParts();
     var sourceIds = recs.map(function (r) { return r.id; });
 
@@ -2803,15 +2941,37 @@
       title: '词组专练 · ' + label,
       subtitle: item.title + ' · ' + item.phrases.length + ' 个词组（组内已打乱）',
       autoFinish: mode !== 'recite',
-      book: 'phrases'
+      book: activeBookId()
     });
     if (mode === 'recite' || res.cancelled && res.answered === 0) { render(); return; }
 
     applyScreen(res.passed, res.failed);
-    if (res.passed.size) addRecord('slash', Array.from(res.passed), { book: 'phrases', start: start, actions: ['词组专练'] });
+    if (res.passed.size) addRecord('slash', Array.from(res.passed), { book: activeBookId(), start: start, actions: ['词组专练'] });
     if (res.passed.size) toast('整组已加入已斩', 'good');
     else if (res.failed.size) toast('整组已加入生词本', 'bad');
     render();
+  }
+
+  function itemStateText(no) {
+    var parts = [];
+    if (state.slashed.has(no)) parts.push('已斩');
+    if (state.unslashed.has(no)) parts.push('生词本');
+    if (state.recited.has(no)) parts.push('已背');
+    return parts.length ? parts.join(' / ') : '未分类';
+  }
+
+  function markManagedRow(no, label) {
+    var row = document.querySelector('.manage-row[data-no="' + no + '"]') ||
+      document.querySelector('.phrase-card[data-no="' + no + '"]');
+    if (!row) return;
+    row.classList.add('is-managed');
+    var tags = row.querySelector('.manage-tags');
+    if (tags) {
+      tags.innerHTML = itemBadgesHtml(no) +
+        '<span class="manage-change">已改：' + esc(label) + ' · 当前：' + esc(itemStateText(no)) + '</span>';
+    }
+    var btns = row.querySelector('.manage-btns') || row.querySelector('.phrase-manage');
+    if (btns) btns.innerHTML = manageButtonsHtml(no);
   }
 
   function manageWord(no, op) {
@@ -2871,13 +3031,9 @@
     if (!changed) return;
     recordManaged(recType, [no], label);
     touch();
+    /* 不整页刷新：列表里的单词和顺序保持不动，只在原位置标出改成了什么 */
+    markManagedRow(no, label);
     toast(label + '：' + (isGroupItem(it) ? it.title : it.w), 'good');
-
-    var searchInput = document.getElementById('word-search');
-    if (searchInput) App.pendingSearch = searchInput.value;
-    var y = window.scrollY;
-    render();
-    window.scrollTo(0, y);
   }
 
   /* ----------------------------- 任务引擎 ----------------------------- */
@@ -3635,10 +3791,13 @@
       format: 'vocab3500-v2',
       exportedAt: new Date().toISOString(),
       activeBook: activeBookId(),
-      books: {
-        main: { name: BOOKS.main.name, total: WORDS.length },
-        phrases: { name: BOOKS.phrases.name, total: PHRASE_ITEMS.length }
-      },
+      books: (function () {
+        var o = {};
+        BOOK_IDS.forEach(function (id) {
+          o[id] = { name: BOOKS[id].name, total: BOOKS[id].items.length };
+        });
+        return o;
+      })(),
       slashed: Array.from(state.slashed).sort(function (a, b) { return a - b; }),
       unslashed: Array.from(state.unslashed).sort(function (a, b) { return a - b; }),
       recited: Array.from(state.recited).sort(function (a, b) { return a - b; }),

@@ -2619,3 +2619,30 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
   .wl-phrase { gap: 3px 6px; }
   .group-judge-hint { width: 100%; white-space: normal; text-align: right; }
 }
+
+/* ============================================================
+   管理后不刷新列表：原行保留，并在该词位置标出改成了什么
+   ============================================================ */
+
+.manage-change {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px dashed rgba(240, 180, 92, 0.55);
+  border-radius: 7px;
+  background: rgba(240, 180, 92, 0.08);
+  color: #f4c783;
+  font-size: 10.5px;
+  line-height: 1.55;
+  white-space: normal;
+  text-align: right;
+}
+.manage-row.is-managed {
+  background: linear-gradient(90deg, rgba(240, 180, 92, 0.07), rgba(240, 180, 92, 0));
+  box-shadow: inset 2px 0 0 rgba(240, 180, 92, 0.75);
+}
+.phrase-card.is-managed {
+  border-color: rgba(240, 180, 92, 0.4);
+  box-shadow: 0 0 0 1px rgba(240, 180, 92, 0.14);
+}
