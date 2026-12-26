@@ -21,6 +21,7 @@
   var BOOKS = {};
   var BOOK_IDS = [];
   var CUSTOM_SEQ = 30000;
+  var BANK_SEQ = 40000;
 
   function nextCustomId() { CUSTOM_SEQ++; return CUSTOM_SEQ; }
 
@@ -91,6 +92,28 @@
           }, id));
         });
       }
+
+      /* 外部词库文件：data/book_*.js 里注册到 window.BOOK_WORD_BANKS[key]，
+         每行 [单词, 音标, 释义, 重点?]，全部按独立单词处理（不捆绑）。
+         books.js 里写 wordBanks: ['prep'] 或 [{ key: 'prep', idBase: 40001 }]。 */
+      var banksCfg = cfg.wordBanks;
+      if (typeof banksCfg === 'string') banksCfg = [banksCfg];
+      (Array.isArray(banksCfg) ? banksCfg : []).forEach(function (wb) {
+        var key = (typeof wb === 'string') ? wb : (wb && wb.key);
+        if (!key) return;
+        var rows = (window.BOOK_WORD_BANKS && Array.isArray(window.BOOK_WORD_BANKS[key])) ? window.BOOK_WORD_BANKS[key] : [];
+        var base;
+        if (wb && typeof wb.idBase === 'number' && wb.idBase > 0) base = wb.idBase;
+        else { BANK_SEQ += 5000; base = BANK_SEQ + 1; }
+        rows.forEach(function (row, i) {
+          if (!row) return;
+          var wno = (typeof row.id === 'number' && row.id > 0) ? row.id : base + i;
+          push(registerItem({
+            no: wno, kind: 'word', type: 'word',
+            w: String(row[0] || ''), p: String(row[1] || ''), e: String(row[2] || ''), imp: !!row[3]
+          }, id));
+        });
+      });
 
       if (cfg.phrases === true) {
         RAW_PHRASES.forEach(function (g, i) { addPhraseGroup(g, i, id, push, false); });
