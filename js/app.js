@@ -1,6 +1,6 @@
 /* ============================================================
    3500 词计划 · 静态网页版
-   逻辑移植自 main.cpp：斩词 / 单词新学 / 复习 / 背生词 / 重斩 / 记录 / 导出
+   逻辑从 main.cpp 移植并扩展：现斩现学 / 模块背生词 / 复习 / 重斩 / 词库管理 / 四类可追溯记录 / 词组专练
    数据全部保存在 localStorage，无任何后端请求。
    ============================================================ */
 (function () {
@@ -9,42 +9,113 @@
   /* ----------------------------- 基础常量 ----------------------------- */
 
   var BANK = Array.isArray(window.WORD_BANK) ? window.WORD_BANK : [];
+  var RAW_PHRASES = Array.isArray(window.PHRASE_GROUPS) ? window.PHRASE_GROUPS : [];
   var SEED = window.SEED || { slashed: [], unslashed: [], recited: [], records: [] };
 
   var WORDS = BANK.map(function (row, i) {
-    return { no: i + 1, w: row[0], p: row[1], e: row[2], imp: !!row[3] };
+    return { no: i + 1, book: 'main', kind: 'word', w: row[0], p: row[1], e: row[2], imp: !!row[3] };
   });
-  var TOTAL = WORDS.length;
-  var WORD_MAP = new Map(WORDS.map(function (w) { return [w.no, w]; }));
 
+  var PHRASE_ITEMS = RAW_PHRASES.map(function (g, i) {
+    var no = (typeof g.id === 'number' && g.id > 0) ? g.id : (10001 + i);
+    var phrases = (g.phrases || []).map(function (p) {
+      return { w: String(p[0] || ''), p: String(p[1] || ''), e: String(p[2] || '') };
+    });
+    var title = String(g.title || ('词组 ' + (i + 1)));
+    return {
+      no: no, book: 'phrases', kind: 'group', type: 'group', title: title,
+      w: title, p: '', e: phrases.map(function (x) { return x.w + ' ' + x.e; }).join('；'),
+      imp: false, phrases: phrases
+    };
+  });
+
+  var ALL_ITEMS = WORDS.concat(PHRASE_ITEMS);
+  var ITEM_MAP = new Map(ALL_ITEMS.map(function (it) { return [it.no, it]; }));
+  var WORD_MAP = ITEM_MAP;
+
+  var BOOKS = {
+    main: { id: 'main', name: '3500 词', short: '3500 词', desc: '3,824 个课标单词', items: WORDS },
+    phrases: { id: 'phrases', name: '常用词组', short: '常用词组', desc: '29 组相似词组，捆绑记忆', items: PHRASE_ITEMS }
+  };
+  var BOOK_IDS = ['main', 'phrases'];
+
+  var TOTAL = WORDS.length;
   var INTERVALS = [1, 2, 3, 5, 7, 9, 12, 14, 17, 21];
   var STUDY_BATCH = 20;
   var SCREEN_BATCH = 100;
-  var FAIL_PERCENT = 10;
-  var MAX_EXTRA = 20;
   var STORAGE_KEY = 'vocab3500.web.v1';
 
-  var TYPES = ['learn', 'recite', 'retest_pass', 'retest_fail'];
+  var MODULE_TYPES = { recite: '背诵', en2zh: '英译中', zh2en: '中译英拼写' };
+
+  function defaultModules() {
+    return [
+      { id: 'm1', type: 'recite' },
+      { id: 'm2', type: 'recite' },
+      { id: 'm3', type: 'en2zh', retestEnabled: true, retestErrorRate: 10, retestMax: 20 },
+      { id: 'm4', type: 'recite' },
+      { id: 'm5', type: 'en2zh', retestEnabled: true, retestErrorRate: 10, retestMax: 20 },
+      { id: 'm6', type: 'en2zh', retestEnabled: true, retestErrorRate: 10, retestMax: 20 }
+    ];
+  }
+
+  function clampInt(v, min, max, def) {
+    var n = Number(v);
+    if (!isFinite(n)) return def;
+    n = Math.round(n);
+    return Math.max(min, Math.min(max, n));
+  }
+
+  function normalizeModules(arr) {
+    var out = [];
+    var used = {};
+    if (Array.isArray(arr)) {
+      arr.forEach(function (m, idx) {
+        if (!m || typeof m !== 'object') return;
+        var type = (m.type === 'en2zh' || m.type === 'zh2en' || m.type === 'recite') ? m.type : '';
+        if (!type) return;
+        var id = (typeof m.id === 'string' && m.id) ? m.id : ('m' + (idx + 1));
+        var base = id, n = 1;
+        while (used[id]) id = base + '-' + (++n);
+        used[id] = 1;
+        var mod = { id: id, type: type };
+        if (type !== 'recite') {
+          mod.retestEnabled = m.retestEnabled !== false;
+          mod.retestErrorRate = clampInt(m.retestErrorRate, 0, 100, 10);
+          mod.retestMax = clampInt(m.retestMax, 0, 999, 20);
+        }
+        out.push(mod);
+      });
+    }
+    if (!out.length) return defaultModules();
+    return out;
+  }
+
+  var RECORD_TYPES = ['slash', 'recite', 'retest_pass', 'retest_fail'];
   var TYPE_NAME = {
-    learn: '新学 / 复习',
+    slash: '斩',
     recite: '背生词',
     retest_pass: '重测通过',
-    retest_fail: '重测不会'
+    retest_fail: '重测不会',
+    learn: '背生词'
   };
   var TYPE_BADGE = {
-    learn: 'badge-learn',
+    slash: 'badge-slash',
     recite: 'badge-recite',
     retest_pass: 'badge-pass',
-    retest_fail: 'badge-fail'
+    retest_fail: 'badge-fail',
+    learn: 'badge-recite'
   };
 
   var ROUTE_META = {
     home: ['首页', '学习台'],
-    learn: ['单词新学', '学习'],
+    learn: ['现斩现学', '学习'],
     review: ['复习单词', '学习'],
     slash: ['斩！', '学习'],
     recite: ['背生词', '学习'],
     reslash: ['重斩生词', '学习'],
+    phrases: ['词组专练', '词库'],
+    wordbook: ['生词本', '词库'],
+    slashed: ['已斩列表', '词库'],
     records: ['学习记录', '数据'],
     export: ['导出生词', '数据'],
     settings: ['设置', '数据']
@@ -75,6 +146,7 @@
     var d = new Date();
     return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
   }
+  function nowParts() { return { date: todayISO(), time: nowTime() }; }
   function dateToUTC(s) {
     var p = String(s || '').split('-');
     if (p.length !== 3) return NaN;
@@ -108,6 +180,8 @@
     if (n > 2) return n + ' 天前';
     return Math.abs(n) + ' 天后';
   }
+  function dateNo(date) { return String(date || '').replace(/-/g, ''); }
+  function dateId(date) { return 'D' + dateNo(date); }
 
   function shuffle(arr) {
     var a = arr.slice();
@@ -119,7 +193,34 @@
   }
   function sample(arr, n) { return shuffle(arr).slice(0, Math.min(n, arr.length)); }
   function uniqueSorted(iterable) { return Array.from(new Set(iterable)).sort(function (a, b) { return a - b; }); }
-  function isNum(n) { return typeof n === 'number' && isFinite(n) && n > 0 && n <= TOTAL; }
+  function uniqueStrings(arr) {
+    var seen = {}, out = [];
+    (arr || []).forEach(function (s) { if (typeof s === 'string' && s && !seen[s]) { seen[s] = 1; out.push(s); } });
+    return out;
+  }
+  function isNum(n) { return typeof n === 'number' && isFinite(n) && ITEM_MAP.has(n); }
+  function isGroupItem(it) { return !!(it && it.type === 'group'); }
+  function activeBookId() { return BOOKS[state.settings.book] ? state.settings.book : 'main'; }
+  function activeBook() { return BOOKS[activeBookId()]; }
+  function activeItems() { return activeBook().items; }
+  function bookTotal() { return activeItems().length; }
+  function bookName(id) { return BOOKS[id] ? BOOKS[id].name : id; }
+  function itemInBook(no, book) { var it = ITEM_MAP.get(no); return !!it && it.book === (book || activeBookId()); }
+  function inferBook(ids) {
+    var hasMain = false, hasPhrase = false;
+    (ids || []).forEach(function (no) {
+      var it = ITEM_MAP.get(no);
+      if (!it) return;
+      if (it.book === 'phrases') hasPhrase = true; else hasMain = true;
+    });
+    return (hasPhrase && !hasMain) ? 'phrases' : 'main';
+  }
+  function hashStr(s) {
+    var h = 2166136261;
+    s = String(s || '');
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36).toUpperCase().slice(-4);
+  }
 
   /* ----------------------------- 状态 ----------------------------- */
 
@@ -128,39 +229,174 @@
     unslashed: new Set(),
     recited: new Set(),
     records: [],
-    settings: { voice: true, rate: 1, autoSpeak: true, onlineAudio: true }
+    settings: { voice: true, rate: 1, autoSpeak: true, onlineAudio: true, book: 'main', modules: defaultModules() }
   };
 
   var arrangeCache = null;
 
-  function defaultSettings() {
-    return { voice: true, rate: 1, autoSpeak: true, onlineAudio: true };
+  function normalizeSettings(raw) {
+    var r = (raw && typeof raw === 'object') ? raw : {};
+    return {
+      voice: r.voice !== false,
+      rate: (typeof r.rate === 'number' && r.rate >= 0.5 && r.rate <= 2) ? r.rate : 1,
+      autoSpeak: r.autoSpeak !== false,
+      onlineAudio: r.onlineAudio !== false,
+      book: BOOKS[r.book] ? r.book : 'main',
+      modules: normalizeModules(r.modules)
+    };
   }
 
-  function normalizeRecord(r) {
-    if (!r || typeof r !== 'object') return null;
-    if (TYPES.indexOf(r.type) < 0) return null;
-    var date = typeof r.date === 'string' ? r.date : '';
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-    var ids = Array.isArray(r.ids) ? r.ids.filter(isNum) : [];
-    if (!ids.length) return null;
-    return {
-      date: date,
-      time: typeof r.time === 'string' ? r.time : '00:00:00',
-      type: r.type,
-      ids: uniqueSorted(ids),
-      src: typeof r.src === 'string' ? r.src : ''
+  function defaultSettings() { return normalizeSettings({}); }
+
+  function normalizeType(raw) {
+    if (raw === 'slash' || raw === 'recite' || raw === 'retest_pass' || raw === 'retest_fail') return raw;
+    if (raw === 'learn') return 'recite';
+    return '';
+  }
+
+  function normalizeRecords(list) {
+    var out = [];
+    var used = {};
+    (Array.isArray(list) ? list : []).forEach(function (r) {
+      if (!r || typeof r !== 'object') return;
+      var rawType = String(r.type || '');
+      var type = normalizeType(rawType);
+      if (!type) return;
+      var date = (typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date)) ? r.date : '';
+      if (!date) return;
+
+      var time = (typeof r.time === 'string' && /^\d{1,2}:\d{2}(:\d{2})?$/.test(r.time)) ? r.time : '00:00:00';
+      var tp = time.split(':');
+      time = (tp[0].length < 2 ? '0' : '') + tp[0] + ':' + (tp[1] || '00') + ':' + (tp[2] || '00');
+
+      var ids = Array.isArray(r.ids) ? r.ids.filter(isNum) : [];
+      ids = uniqueSorted(ids);
+      if (!ids.length) return;
+
+      var src = [];
+      if (Array.isArray(r.sourceIds)) src = r.sourceIds.filter(function (x) { return typeof x === 'string' && x; });
+      else if (typeof r.sourceId === 'string' && r.sourceId) src = [r.sourceId];
+
+      var actions = Array.isArray(r.actions) ? r.actions.filter(function (x) { return typeof x === 'string' && x; }).slice(0, 20) : [];
+      var book = BOOKS[r.book] ? r.book : inferBook(ids);
+      var rid = (typeof r.id === 'string' && r.id) ? r.id : '';
+      if (!rid) {
+        var base = 'L' + dateNo(date) + '-' + time.replace(/:/g, '') + '-' + hashStr(rawType + '|' + ids.join(','));
+        rid = base;
+        var n = 1;
+        while (used[rid]) rid = base + '-' + (++n);
+      } else {
+        var baseR = rid, nR = 1;
+        while (used[rid]) rid = baseR + '-' + (++nR);
+      }
+      used[rid] = 1;
+
+      out.push({
+        id: rid, date: date, time: time, type: type, ids: ids, book: book,
+        sourceIds: uniqueStrings(src),
+        legacySrc: typeof r.src === 'string' ? r.src : (typeof r.legacySrc === 'string' ? r.legacySrc : ''),
+        managed: !!r.managed, actions: actions,
+        review: !!r.review || rawType === 'learn',
+        legacyType: rawType === 'learn' ? 'learn' : (typeof r.legacyType === 'string' ? r.legacyType : '')
+      });
+    });
+
+    out.sort(cmpAsc);
+
+    /* 管理记录：每天每种类型合并为一条，开始时间取最早 */
+    var merged = [];
+    var map = {};
+    out.forEach(function (r) {
+      if (r.managed) {
+        var key = r.date + '|' + r.type + '|' + r.book;
+        if (map[key]) {
+          var m = map[key];
+          m.ids = uniqueSorted(m.ids.concat(r.ids));
+          if (r.time < m.time) m.time = r.time;
+          r.actions.forEach(function (a) { if (m.actions.indexOf(a) < 0) m.actions.push(a); });
+          r.sourceIds.forEach(function (s) { if (m.sourceIds.indexOf(s) < 0) m.sourceIds.push(s); });
+          if (!m.legacySrc && r.legacySrc) m.legacySrc = r.legacySrc;
+          return;
+        }
+        map[key] = r;
+      }
+      merged.push(r);
+    });
+    merged.sort(cmpAsc);
+    return merged;
+  }
+
+  function newRecordId(date, time) {
+    var base = 'R' + dateNo(date) + '-' + String(time || '000000').replace(/:/g, '');
+    var used = {};
+    state.records.forEach(function (r) { used[r.id] = 1; });
+    var id = base, n = 1;
+    while (used[id]) id = base + '-' + (++n);
+    return id;
+  }
+
+  function addRecord(type, ids, opts) {
+    var t = normalizeType(type);
+    if (!t) return null;
+    if (typeof opts === 'string') opts = { legacySrc: opts };
+    opts = opts || {};
+    var list = uniqueSorted((ids || []).filter(isNum));
+    if (!list.length) return null;
+
+    var start = opts.start || {};
+    var date = opts.date || start.date || todayISO();
+    var time = opts.time || start.time || nowTime();
+    var rec = {
+      id: opts.id || newRecordId(date, time),
+      date: date, time: time, type: t, ids: list,
+      book: BOOKS[opts.book] ? opts.book : inferBook(list),
+      sourceIds: uniqueStrings(opts.sourceIds || []),
+      legacySrc: opts.legacySrc || '',
+      managed: !!opts.managed,
+      actions: (opts.actions || []).slice(0, 20),
+      review: !!opts.review,
+      legacyType: opts.legacyType || ''
     };
+    state.records.push(rec);
+    state.records.sort(cmpAsc);
+    touch();
+    return rec;
+  }
+
+  function recordManaged(type, ids, action) {
+    var list = uniqueSorted((ids || []).filter(isNum));
+    if (!list.length) return null;
+    var today = todayISO();
+    var now = nowTime();
+    var book = activeBookId();
+    var rec = null;
+    for (var i = 0; i < state.records.length; i++) {
+      var r = state.records[i];
+      if (r.managed && r.type === type && r.date === today && r.book === book) { rec = r; break; }
+    }
+    if (rec) {
+      rec.ids = uniqueSorted(rec.ids.concat(list));
+      if (now < rec.time) rec.time = now;
+      if (action && rec.actions.indexOf(action) < 0) rec.actions.push(action);
+      state.records.sort(cmpAsc);
+      touch();
+      return rec;
+    }
+    return addRecord(type, list, {
+      managed: true, actions: action ? [action] : [], book: book, date: today, time: now
+    });
+  }
+
+  function recordById(id) {
+    for (var i = 0; i < state.records.length; i++) if (state.records[i].id === id) return state.records[i];
+    return null;
   }
 
   function seedState() {
     state.slashed = new Set((SEED.slashed || []).filter(isNum));
     state.unslashed = new Set((SEED.unslashed || []).filter(isNum));
     state.recited = new Set((SEED.recited || []).filter(isNum));
-    state.records = (SEED.records || []).map(normalizeRecord).filter(Boolean);
-    state.records.sort(function (a, b) {
-      return (a.date + ' ' + a.time).localeCompare(b.date + ' ' + b.time);
-    });
+    state.records = normalizeRecords(SEED.records || []);
     state.settings = defaultSettings();
   }
 
@@ -178,11 +414,10 @@
       state.slashed = new Set((d.slashed || []).filter(isNum));
       state.unslashed = new Set((d.unslashed || []).filter(isNum));
       state.recited = new Set((d.recited || []).filter(isNum));
-      state.records = (d.records || []).map(normalizeRecord).filter(Boolean);
-      state.settings = Object.assign(defaultSettings(), d.settings || {});
-      if (typeof state.settings.rate !== 'number' || state.settings.rate < 0.5 || state.settings.rate > 2) {
-        state.settings.rate = 1;
-      }
+      state.records = normalizeRecords(d.records || []);
+      state.settings = normalizeSettings(d.settings || {});
+      if (BOOKS[d.activeBook] && !(d.settings && d.settings.book)) state.settings.book = d.activeBook;
+      saveState();
     } catch (e) {
       seedState();
       saveState();
@@ -195,8 +430,10 @@
     saveTimer = setTimeout(function () {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({
-          version: 1,
+          version: 2,
+          format: 'vocab3500-v2',
           savedAt: new Date().toISOString(),
+          activeBook: activeBookId(),
           slashed: Array.from(state.slashed).sort(function (a, b) { return a - b; }),
           unslashed: Array.from(state.unslashed).sort(function (a, b) { return a - b; }),
           recited: Array.from(state.recited).sort(function (a, b) { return a - b; }),
@@ -217,14 +454,13 @@
 
   /* ----------------------------- 派生数据 ----------------------------- */
 
-  /* 每个词只认最新一条 learn 记录：复习通过后以今天为准重新排期，
-     没通过的词仍沿用旧日期，所以会继续留在待复习池。 */
+  /* 复习排期只看带 review 标记的记录（旧版 learn / 复习通过），每个词取最新一条。 */
   function latestLearnDates() {
     var latest = new Map();
     state.records.forEach(function (r) {
-      if (r.type !== 'learn') return;
+      if (!(r.review || r.legacyType === 'learn')) return;
       r.ids.forEach(function (no) {
-        if (!WORD_MAP.has(no)) return;
+        if (!ITEM_MAP.has(no)) return;
         var prev = latest.get(no);
         if (!prev || r.date > prev) latest.set(no, r.date);
       });
@@ -237,8 +473,11 @@
     var today = todayISO();
     var reviewing = new Set();
     var due = new Set();
+    var activeIds = {};
+    activeItems().forEach(function (it) { activeIds[it.no] = 1; });
 
     latestLearnDates().forEach(function (date, no) {
+      if (!activeIds[no]) return;
       var diff = daysBetween(date, today);
       if (diff < 0) return;
       if (diff <= 21) reviewing.add(no);
@@ -246,8 +485,8 @@
     });
 
     var unlearn = new Set();
-    WORDS.forEach(function (w) {
-      if (!state.slashed.has(w.no) && !reviewing.has(w.no)) unlearn.add(w.no);
+    activeItems().forEach(function (it) {
+      if (!state.slashed.has(it.no) && !reviewing.has(it.no)) unlearn.add(it.no);
     });
 
     arrangeCache = { today: today, reviewing: reviewing, due: due, unlearn: unlearn };
@@ -255,21 +494,26 @@
   }
 
   function newPool() {
-    return WORDS.filter(function (w) {
-      return !state.slashed.has(w.no) && !state.unslashed.has(w.no);
-    }).map(function (w) { return w.no; });
+    return activeItems().filter(function (it) {
+      return !state.slashed.has(it.no) && !state.unslashed.has(it.no);
+    }).map(function (it) { return it.no; });
   }
 
   function reciteRemain() {
     var n = 0;
-    state.unslashed.forEach(function (no) { if (!state.recited.has(no)) n++; });
+    activeItems().forEach(function (it) {
+      if (state.unslashed.has(it.no) && !state.recited.has(it.no)) n++;
+    });
     return n;
   }
 
   function nextReview() {
     var today = todayISO();
     var best = null;
-    latestLearnDates().forEach(function (date) {
+    var activeIds = {};
+    activeItems().forEach(function (it) { activeIds[it.no] = 1; });
+    latestLearnDates().forEach(function (date, no) {
+      if (!activeIds[no]) return;
       var diff = daysBetween(date, today);
       if (diff < 0 || diff > 21) return;
       for (var i = 0; i < INTERVALS.length; i++) {
@@ -284,7 +528,8 @@
   }
 
   function typeStats(type) {
-    var recs = state.records.filter(function (r) { return r.type === type; });
+    var book = activeBookId();
+    var recs = state.records.filter(function (r) { return r.type === type && r.book === book; });
     var dates = new Set();
     var ids = new Set();
     recs.forEach(function (r) {
@@ -705,7 +950,8 @@
   var App = {
     route: { name: 'home', params: [] },
     task: null,
-    lockHash: null
+    lockHash: null,
+    pendingSearch: ''
   };
 
   var ROUTE_RENDERERS = {
@@ -715,6 +961,9 @@
     slash: viewSlashIntro,
     recite: viewReciteIntro,
     reslash: viewReslashIntro,
+    phrases: viewPhrases,
+    wordbook: viewWordbook,
+    slashed: viewSlashed,
     records: viewRecords,
     export: viewExport,
     settings: viewSettings
@@ -728,8 +977,6 @@
     return { name: parts[0] || 'home', params: parts.slice(1) };
   }
 
-  function currentRouteName() { return parseRoute().name; }
-
   function render() {
     var route = parseRoute();
     var renderer = ROUTE_RENDERERS[route.name] || viewHome;
@@ -740,10 +987,13 @@
     try {
       renderer(route.params);
     } catch (err) {
-      $('#view').innerHTML =
-        '<div class="empty"><div class="empty-ico"><svg class="ic"><use href="#i-x"></use></svg></div>' +
-        '<h2>页面出了点问题</h2><p>' + esc(err && err.message ? err.message : '未知错误') +
-        '</p><a class="btn btn-ghost" href="#/home">回到首页</a></div>';
+      var view = $('#view');
+      if (view) {
+        view.innerHTML =
+          '<div class="empty"><div class="empty-ico"><svg class="ic"><use href="#i-x"></use></svg></div>' +
+          '<h2>页面出了点问题</h2><p>' + esc(err && err.message ? err.message : '未知错误') +
+          '</p><a class="btn btn-ghost" href="#/home">回到首页</a></div>';
+      }
       if (window.console) console.error(err);
     }
 
@@ -754,14 +1004,13 @@
   function updateChrome() {
     var route = parseRoute();
     var meta = ROUTE_META[route.name] || ROUTE_META.home;
-    var a = arrange();
-    var due = a.due.size;
+    var book = activeBookId();
+    var due = arrange().due.size;
 
     $$('[data-route]').forEach(function (el) {
       var r = el.getAttribute('data-route');
-      var active = r === route.name || (route.name === 'records' && r === 'records');
-      el.classList.toggle('is-active', active);
-      if (active) el.setAttribute('aria-current', 'page');
+      el.classList.toggle('is-active', r === route.name);
+      if (r === route.name) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
     });
 
@@ -774,11 +1023,16 @@
 
     var hint = document.getElementById('side-hint');
     if (hint) {
-      hint.textContent = due > 0 ? '今天到期，先清复习再开新词' : '今天没有到期复习，适合推进新词';
+      hint.textContent = due > 0
+        ? '今天到期 ' + due + ' 词，先清复习'
+        : '当前词书：' + bookName(book);
     }
 
     var totalEl = document.getElementById('foot-total');
-    if (totalEl) totalEl.textContent = fmtNum(TOTAL);
+    if (totalEl) totalEl.textContent = fmtNum(bookTotal());
+
+    var bookTag = document.getElementById('top-book');
+    if (bookTag) bookTag.textContent = bookName(book);
 
     var crumb = document.getElementById('crumb-page');
     if (crumb) {
@@ -817,8 +1071,11 @@
 
   /* ----------------------------- 公共片段 ----------------------------- */
 
-  function badge(type) {
-    return '<span class="badge ' + (TYPE_BADGE[type] || '') + '">' + esc(TYPE_NAME[type] || type) + '</span>';
+  function typeName(type) { return TYPE_NAME[type] || type; }
+
+  function badge(type, extra) {
+    return '<span class="badge ' + (TYPE_BADGE[type] || 'badge-recite') + '">' + esc(typeName(type)) + '</span>' +
+      (extra ? ' ' + extra : '');
   }
 
   function emptyState(opts) {
@@ -844,14 +1101,17 @@
           '<span class="eyebrow">Flow</span>' +
           '<h2>' + esc(opts.heading) + '</h2>' +
           '<p>' + opts.lead + '</p>' +
+          (opts.extra || '') +
           '<div class="flow-list">' + opts.steps.map(function (s, i) {
             return '<div class="flow-step"><span class="flow-no">' + pad2(i + 1) + '</span>' +
               '<strong>' + esc(s[0]) + '</strong><span>' + esc(s[1]) + '</span></div>';
           }).join('') + '</div>' +
           (opts.note ? '<div class="notice"><svg class="ic"><use href="#i-spark"></use></svg><span>' + opts.note + '</span></div>' : '') +
-          '<button type="button" class="btn btn-primary btn-lg" data-action="' + opts.action + '">' +
-            esc(opts.actionLabel) + '<svg class="ic"><use href="#i-arrow"></use></svg></button>' +
-          (opts.secondary || '') +
+          '<div class="intro-actions">' +
+            '<button type="button" class="btn btn-primary btn-lg" data-action="' + opts.action + '">' +
+              esc(opts.actionLabel) + '<svg class="ic"><use href="#i-arrow"></use></svg></button>' +
+            (opts.secondary || '') +
+          '</div>' +
         '</div>' +
         '<aside class="panel side-panel">' +
           '<h3>当前状态</h3>' +
@@ -859,7 +1119,7 @@
             return '<div class="kv"><dt>' + esc(row[0]) + '</dt><dd>' + row[1] + '</dd></div>';
           }).join('') + '</dl>' +
           '<div class="notice"><svg class="ic"><use href="#i-spark"></use></svg>' +
-            '<span>所有进度保存在本机浏览器，换设备或清缓存前请到「设置」备份。</span></div>' +
+            '<span>所有进度保存在本机浏览器；换设备前到「设置 → 数据」复制或导出存档。</span></div>' +
         '</aside>' +
       '</div>';
   }
@@ -874,7 +1134,7 @@
         '<h1>' + esc(opts.title) + '</h1>' +
         '<p>' + opts.desc + '</p>' +
         (stats.length ?
-          '<div class="result-stats' + (stats.length === 4 ? ' four' : '') + '">' + stats.map(function (s) {
+          '<div class="result-stats' + (stats.length >= 4 ? ' four' : '') + '">' + stats.map(function (s) {
             return '<div class="result-stat ' + (s.cls || '') + '"><span>' + esc(s.label) + '</span><strong>' +
               esc(s.value) + '</strong></div>';
           }).join('') + '</div>' : '') +
@@ -888,16 +1148,59 @@
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
+  function bookSwitchHtml() {
+    return '<div class="book-switch" role="tablist" aria-label="选择词书">' + BOOK_IDS.map(function (id) {
+      var b = BOOKS[id];
+      var on = id === activeBookId();
+      return '<button type="button" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" class="book-pill' + (on ? ' is-active' : '') +
+        '" data-action="switch-book" data-book="' + id + '">' +
+        '<span class="book-pill-name">' + esc(b.name) + '</span>' +
+        '<span class="book-pill-meta">' + fmtNum(b.items.length) + ' ' + (id === 'phrases' ? '组' : '词') + '</span></button>';
+    }).join('') + '</div>';
+  }
+
+  function moduleName(m) { return MODULE_TYPES[m.type] || m.type; }
+
+  function moduleRuleShort(m) {
+    if (m.type === 'recite') return '';
+    if (!m.retestEnabled) return '不重测';
+    return '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮';
+  }
+
+  function flowChipsHtml() {
+    var mods = state.settings.modules;
+    return '<div class="flow-chips">' + mods.map(function (m) {
+      var rule = moduleRuleShort(m);
+      return '<span class="flow-chip type-' + m.type + '"><b>' + esc(moduleName(m)) + '</b>' +
+        (rule ? '<small>' + esc(rule) + '</small>' : '') + '</span>';
+    }).join('<span class="flow-arrow">→</span>') + '</div>';
+  }
+
+  function moduleSummaryText(completed) {
+    if (!completed || !completed.length) return '';
+    return completed.map(function (c) {
+      if (c.recite) return MODULE_TYPES[c.module.type];
+      return MODULE_TYPES[c.module.type] + ' 对' + c.correct + '错' + c.wrong + (c.retests ? '（重测' + c.retests + '轮）' : '');
+    }).join(' → ');
+  }
+
   /* ----------------------------- 首页 ----------------------------- */
 
   function viewHome() {
+    var book = activeBookId();
+    var items = activeItems();
     var a = arrange();
-    var slashed = state.slashed.size;
-    var unslashed = state.unslashed.size;
-    var recited = state.recited.size;
+    var slashed = 0, unslashed = 0, recited = 0;
+    items.forEach(function (it) {
+      if (state.slashed.has(it.no)) slashed++;
+      if (state.unslashed.has(it.no)) unslashed++;
+      if (state.recited.has(it.no)) recited++;
+    });
+    var total = items.length;
     var due = a.due.size;
     var pool = newPool().length;
-    var pct = TOTAL ? (slashed / TOTAL) * 100 : 0;
+    var remain = reciteRemain();
+    var pct = total ? (slashed / total) * 100 : 0;
     var C = 2 * Math.PI * 60;
     var offset = C * (1 - Math.min(1, pct / 100));
 
@@ -906,41 +1209,43 @@
     var d = new Date();
     var dateLine = d.getFullYear() + ' 年 ' + (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日 · ' + weekdayCN(todayISO());
 
+    var unit = book === 'phrases' ? '组' : '词';
     var todayTitle, todayDesc, primary, secondary;
     if (due > 0) {
       todayTitle = '先清掉 ' + due + ' 个到期复习';
-      todayDesc = '按 1 / 2 / 3 / 5 / 7 天的节奏，今天轮到的词会重新排队，别让复习债滚起来。';
+      todayDesc = '按 1 / 2 / 3 / 5 / 7 … 天节奏，今天到期的词会重新排队，别让复习债滚起来。';
       primary = { href: '#/review', label: '开始复习' };
-      secondary = { href: '#/learn', label: '去学新词' };
-    } else if (reciteRemain() > 0) {
-      todayTitle = '生词本里有 ' + reciteRemain() + ' 个词待背';
-      todayDesc = '今天没有到期复习。抽 20 个生词，走一遍「背→背→测→背→测→测」。';
+      secondary = { href: '#/learn', label: '现斩现学' };
+    } else if (remain > 0) {
+      todayTitle = '生词本里有 ' + remain + ' 个待背';
+      todayDesc = '按你配置的「背生词流程」抽 20 个，逐模块过关；没过的按模块规则重测。';
       primary = { href: '#/recite', label: '开始背生词' };
-      secondary = { href: '#/learn', label: '学新词' };
+      secondary = { href: '#/learn', label: '现斩现学' };
     } else {
-      todayTitle = '词库还很空，开一批新词';
-      todayDesc = '抽 100 个新词初筛，不会的进生词本，再从里面挑 20 个当场背。';
-      primary = { href: '#/learn', label: '开始新学' };
-      secondary = { href: '#/slash', label: '只斩不背' };
+      todayTitle = book === 'phrases' ? '词库里还有 ' + pool + ' 组新词组' : '词库里还有 ' + fmtNum(pool) + ' 个新词';
+      todayDesc = '现斩现学：先斩掉已经会的，不会的进生词本，再从里面抽 20 个按流程背。';
+      primary = { href: '#/learn', label: '开始现斩现学' };
+      secondary = book === 'phrases' ? { href: '#/phrases', label: '词组专练' } : { href: '#/slash', label: '只斩不背' };
     }
 
-    var recent = state.records.slice().sort(cmpDesc).slice(0, 5);
+    var recent = state.records.filter(function (r) { return r.book === book; }).slice().sort(cmpDesc).slice(0, 5);
     var recentHtml = recent.length ? recent.map(function (r) {
-      var uniq = new Set(r.ids).size;
-      return '<a class="recent-row" href="#/records/' + r.type + '/' + encodeURIComponent(r.date) + '">' +
+      var uniq = r.ids.length;
+      var tags = (r.managed ? ' · 管理' : '') + (r.review ? ' · 复习' : '');
+      return '<a class="recent-row" href="#/records/' + r.type + '/' + r.date + '/' + encodeURIComponent(r.id) + '">' +
         badge(r.type) +
-        '<div class="recent-main"><strong>' + esc(TYPE_NAME[r.type]) + ' · ' + uniq + ' 词</strong>' +
-        '<span>' + esc(fmtDateCN(r.date)) + ' · ' + esc(r.time) + '</span></div>' +
+        '<div class="recent-main"><strong>' + typeName(r.type) + ' · ' + uniq + ' ' + unit + '</strong>' +
+        '<span>' + esc(fmtDateCN(r.date)) + ' ' + esc(r.time) + ' · ' + esc(r.id) + esc(tags) + '</span></div>' +
         '<div class="recent-meta"><b>' + relativeDays(daysBetween(r.date, todayISO())) + '</b></div>' +
         '</a>';
-    }).join('') : '<div class="empty" style="border:0;padding:26px 10px"><p>还没有学习记录，先开一批新词吧。</p></div>';
+    }).join('') : '<div class="empty" style="border:0;padding:26px 10px"><p>还没有学习记录，先开一批' + (book === 'phrases' ? '词组' : '新词') + '吧。</p></div>';
 
     setView(
       '<section class="hello">' +
-        '<span class="eyebrow">' + dateLine + '</span>' +
+        '<div class="hello-top"><span class="eyebrow">' + dateLine + '</span>' + bookSwitchHtml() + '</div>' +
         '<h1>' + greet + '，今天也<em>斩</em>一点。</h1>' +
-        '<p>词库 ' + fmtNum(TOTAL) + ' 词 · 已斩 ' + fmtNum(slashed) + ' · 生词本 ' + fmtNum(unslashed) +
-          ' · 待复习 ' + fmtNum(due) + '</p>' +
+        '<p>当前词书：' + esc(bookName(book)) + ' · 共 ' + fmtNum(total) + ' ' + unit + ' · 已斩 ' + fmtNum(slashed) +
+          ' · 生词本 ' + fmtNum(unslashed) + ' · 待复习 ' + fmtNum(due) + '</p>' +
       '</section>' +
 
       '<section class="hero">' +
@@ -957,13 +1262,13 @@
             '<div class="ring-center"><strong>' + Math.round(pct) + '%</strong><span>已斩比例</span></div>' +
           '</div>' +
           '<div class="progress-copy">' +
-            '<h2>已斩 <span>' + fmtNum(slashed) + '</span> / ' + fmtNum(TOTAL) + '</h2>' +
-            '<p>生词本 ' + fmtNum(unslashed) + ' 词，本轮已背 ' + fmtNum(recited) + ' 词。</p>' +
+            '<h2>已斩 <span>' + fmtNum(slashed) + '</span> / ' + fmtNum(total) + '</h2>' +
+            '<p>生词本 ' + fmtNum(unslashed) + ' ' + unit + '，其中本轮已背 ' + fmtNum(recited) + ' ' + unit + '。</p>' +
             '<dl class="mini-stats">' +
-              '<div class="mini-stat"><dt>今日待复习</dt><dd>' + due + '<small>词</small></dd></div>' +
-              '<div class="mini-stat"><dt>可新学</dt><dd>' + fmtNum(pool) + '<small>词</small></dd></div>' +
-              '<div class="mini-stat"><dt>生词本待背</dt><dd>' + fmtNum(reciteRemain()) + '<small>词</small></dd></div>' +
-              '<div class="mini-stat"><dt>21 天内复习</dt><dd>' + fmtNum(a.reviewing.size) + '<small>词</small></dd></div>' +
+              '<div class="mini-stat"><dt>今日待复习</dt><dd>' + due + '<small>' + unit + '</small></dd></div>' +
+              '<div class="mini-stat"><dt>待学</dt><dd>' + fmtNum(pool) + '<small>' + unit + '</small></dd></div>' +
+              '<div class="mini-stat"><dt>生词本待背</dt><dd>' + fmtNum(remain) + '<small>' + unit + '</small></dd></div>' +
+              '<div class="mini-stat"><dt>21 天内复习</dt><dd>' + fmtNum(a.reviewing.size) + '<small>' + unit + '</small></dd></div>' +
             '</dl>' +
           '</div>' +
         '</div>' +
@@ -982,26 +1287,25 @@
 
       '<div class="section-head"><h2>学习入口</h2><a href="#/records">查看记录<svg class="ic"><use href="#i-arrow"></use></svg></a></div>' +
       '<section class="action-grid">' +
-        actionCard('#/learn', 'i-book', '', '单词新学', '初筛 100 词，20 词六步背') +
+        actionCard('#/learn', 'i-spark', '', '现斩现学', '初筛 100，再按流程背 20') +
         actionCard('#/review', 'i-rotate', 'blue', '复习单词', due > 0 ? due + ' 词今天到期' : '今天暂无到期') +
         actionCard('#/slash', 'i-zap', 'red', '斩！', '批量初筛，只分类不背') +
-        actionCard('#/recite', 'i-layers', 'green', '背生词', '从生词本抽 20 词') +
-        actionCard('#/reslash', 'i-refresh', 'blue', '重斩生词', '会的毕业，不会留级') +
-        actionCard('#/records', 'i-chart', '', '学习记录', '按类型 / 日期回看') +
+        actionCard('#/recite', 'i-layers', 'green', '背生词', '生词本抽 20，模块可配') +
+        actionCard('#/reslash', 'i-refresh', 'blue', '重斩生词', '会的毕业，错的保持原状') +
+        actionCard('#/phrases', 'i-grid', 'cyan', '词组专练', '相似词组捆绑打乱测试') +
+        actionCard('#/wordbook', 'i-book', 'green', '生词本', fmtNum(unslashed) + ' 条，查看/管理') +
+        actionCard('#/slashed', 'i-check', 'red', '已斩列表', fmtNum(slashed) + ' 条，查看/管理') +
+        actionCard('#/records', 'i-chart', '', '学习记录', '四大类 · 日期 · 记录') +
       '</section>' +
 
       '<div class="section-head"><h2>最近动态</h2><a href="#/records">全部记录<svg class="ic"><use href="#i-arrow"></use></svg></a></div>' +
       '<section class="split">' +
         '<div class="panel recent-panel">' + recentHtml + '</div>' +
         '<aside class="panel tip-panel">' +
-          '<span class="eyebrow">节奏</span>' +
-          '<h2>复习是 21 天的事</h2>' +
-          '<ol>' +
-            '<li>学过的词在第 1 / 2 / 3 / 5 / 7 天回炉</li>' +
-            '<li>之后是 9 / 12 / 14 / 17 / 21 天</li>' +
-            '<li>21 天后不再排复习，词的身份不变</li>' +
-            '<li>没过 10% 的批次会自动全批加测</li>' +
-          '</ol>' +
+          '<span class="eyebrow">流程</span>' +
+          '<h2>背生词流程可以自己排</h2>' +
+          flowChipsHtml() +
+          '<p class="small muted" style="margin-top:10px">背生词和现斩现学的背诵阶段共用这套模块；顺序、数量、每个模块的重测规则都在「设置 → 背生词流程」里改。</p>' +
         '</aside>' +
       '</section>'
     );
@@ -1020,63 +1324,71 @@
   function viewLearnIntro() {
     var pool = newPool();
     var a = arrange();
+    var unit = activeBookId() === 'phrases' ? '组' : '词';
     if (!pool.length) {
-      setView(pageHead('单词新学', '从新词池里抽词初筛，再当场背一批。') +
+      setView(pageHead('现斩现学', '先斩后学：会的直接斩掉，不会的进生词本，再当场背一批。') +
         emptyState({
-          icon: '#i-book',
-          title: '没有可新学的词了',
-          desc: '所有单词都已在「已斩」或「生词本」里。可以去背生词，或到设置里重置进度。',
+          icon: '#i-spark',
+          title: '没有可现斩现学的' + unit + '了',
+          desc: '当前词书的所有' + unit + '都已在「已斩」或「生词本」里。可以去背生词，或到设置里重置进度。',
           action: { href: '#/recite', label: '去背生词' }
         }));
       return;
     }
 
     var steps = [
-      ['抽词初筛', '从 ' + fmtNum(pool.length) + ' 个待学词里随机抽 ' + Math.min(SCREEN_BATCH, pool.length) + ' 个'],
-      ['分类', '会 → 直接斩掉；不会 → 进生词本'],
-      ['当场背', '从筛出的生词里抽 ' + Math.min(STUDY_BATCH, pool.length) + ' 个，走六步'],
-      ['六步流程', '背 → 背 → 测 → 背 → 测 → 测'],
-      ['加测', '没过超过 ' + FAIL_PERCENT + '%，全批重新测，最多 ' + MAX_EXTRA + ' 轮'],
-      ['结算', '最终没过的留在待背池，下次还会抽到']
+      ['抽词初筛', '从 ' + fmtNum(pool.length) + ' 个待学' + unit + '里随机抽 ' + Math.min(SCREEN_BATCH, pool.length) + ' 个'],
+      ['斩 / 进生词本', '会 → 加入已斩并记入「斩」记录；不会 → 进生词本'],
+      ['现学', '从筛出的生词里抽 ' + Math.min(STUDY_BATCH, pool.length) + ' 个，按下面的流程走'],
+      ['流程收尾', '没过的词按各自模块的重测规则处理'],
+      ['结算', '整批流程完成后，通过的词记入「背生词」记录；不产生单独的现斩现学记录']
     ];
 
     setView(introPage({
-      eyebrow: 'Learn · 新学',
-      title: '单词新学',
-      desc: '不背完不散场：先筛，再当场消化一批。',
-      heading: '现筛现学，一批 20 个',
-      lead: '初筛只回答「会 / 不会」，不占用记忆；筛出的生词立刻进入高强度小循环，靠多次检索把词钉住。',
+      eyebrow: 'Learn · 现斩现学',
+      title: '现斩现学',
+      desc: '斩和背分开记账，流程自己排。',
+      heading: '现斩现学，一批 20 个',
+      lead: '初筛只回答「会 / 不会」，不占用记忆；筛出的生词立刻进入你配置的背生词流程。',
+      extra: '<div class="flow-preview"><span class="small muted">当前流程</span>' + flowChipsHtml() + '</div>',
       steps: steps,
       action: 'flow-learn',
-      actionLabel: '开始初筛 · ' + Math.min(SCREEN_BATCH, pool.length) + ' 词',
+      actionLabel: '开始初筛 · ' + Math.min(SCREEN_BATCH, pool.length) + ' ' + unit,
       secondary: '<p class="small muted" style="margin-top:10px">初筛可随时退出，已作答的分类会保留。</p>',
-      note: '语音默认开启：卡片切换会自动朗读当前单词，可在设置里关掉。',
+      note: '会记入「斩」记录；流程完成记入「背生词」记录；两条记录分别记录，不再有单独的现斩现学记录。',
       side: [
-        ['可新学', fmtNum(pool.length) + '<small>词</small>'],
-        ['生词本', fmtNum(state.unslashed.size) + '<small>词</small>'],
-        ['今日待复习', fmtNum(a.due.size) + '<small>词</small>']
+        ['待学', fmtNum(pool.length) + '<small>' + unit + '</small>'],
+        ['生词本', fmtNum(countActiveSet(state.unslashed)) + '<small>' + unit + '</small>'],
+        ['今日待复习', fmtNum(a.due.size) + '<small>' + unit + '</small>']
       ]
     }));
+  }
+
+  function countActiveSet(set) {
+    var n = 0;
+    activeItems().forEach(function (it) { if (set.has(it.no)) n++; });
+    return n;
   }
 
   function viewReviewIntro() {
     var a = arrange();
     var dueIds = Array.from(a.due);
+    var unit = activeBookId() === 'phrases' ? '组' : '词';
     var preview = dueIds.slice(0, 8).map(function (no) {
-      var w = WORD_MAP.get(no);
-      return w ? '<span class="badge">' + esc(w.w) + '</span>' : '';
+      var it = ITEM_MAP.get(no);
+      return it ? '<span class="badge">' + esc(it.w) + '</span>' : '';
     }).join(' ');
     var next = nextReview();
 
     if (!dueIds.length) {
-      setView(pageHead('复习单词', '按 1 / 2 / 3 / 5 / 7 … 天的间隔自动排队。') +
+      setView(pageHead('复习单词', '按 1 / 2 / 3 / 5 / 7 … 天间隔自动排队。') +
         emptyState({
           icon: '#i-rotate',
           title: '今天没有需要复习的单词',
           desc: next
-            ? '下一次到期在 ' + esc(fmtDateCN(next.date)) + '（' + (next.days === 1 ? '明天' : next.days + ' 天后') + '）。<br>现在可以去学新词，或把生词本清一清。'
-            : '还没有产生复习计划。先学一批新词，通过后会自动进入 21 天复习周期。',
-          action: { href: '#/learn', label: '去学新词' }
+            ? '下一次到期在 ' + esc(fmtDateCN(next.date)) + '（' + (next.days === 1 ? '明天' : next.days + ' 天后') + '）。<br>现在可以去现斩现学，或把生词本清一清。'
+            : '还没有带「复习」标记的通过记录；复习排期只来自这些记录。',
+          action: { href: '#/learn', label: '去现斩现学' }
         }));
       return;
     }
@@ -1084,33 +1396,34 @@
     setView(introPage({
       eyebrow: 'Review · 复习',
       title: '复习单词',
-      desc: '今天到期的词，全部过一遍。',
-      heading: '今天有 ' + dueIds.length + ' 个词到期',
+      desc: '今天到期的' + unit + '，全部过一遍。',
+      heading: '今天有 ' + dueIds.length + ' 个' + unit + '到期',
       lead: '复习只测不教：会就过，不会就留在待复习池。通过后重新按 1 / 2 / 3 / 5 / 7 … 排期。',
       steps: [
-        ['到期集合', '来自过去 21 天内「新学 / 复习」通过记录'],
+        ['到期集合', '来自 21 天内带复习标记的通过记录，每个' + unit + '取最新一条'],
         ['逐词自测', '不看释义，先回忆，再点「会 / 不会」'],
-        ['记录', '通过的词写入今天的复习记录，重新排期'],
+        ['记录', '通过的' + unit + '写入今天的「背生词」复习记录，重新排期'],
         ['不改变身份', '复习不会改动「已斩 / 生词本」，只更新复习节奏']
       ],
       action: 'flow-review',
-      actionLabel: '开始复习 · ' + dueIds.length + ' 词',
+      actionLabel: '开始复习 · ' + dueIds.length + ' ' + unit,
       note: '提示：' + (preview || '—'),
       side: [
-        ['今日到期', dueIds.length + '<small>词</small>'],
-        ['21 天内复习中', fmtNum(a.reviewing.size) + '<small>词</small>'],
-        ['生词本', fmtNum(state.unslashed.size) + '<small>词</small>']
+        ['今日到期', dueIds.length + '<small>' + unit + '</small>'],
+        ['21 天内复习中', fmtNum(a.reviewing.size) + '<small>' + unit + '</small>'],
+        ['生词本', fmtNum(countActiveSet(state.unslashed)) + '<small>' + unit + '</small>']
       ]
     }));
   }
 
   function viewSlashIntro() {
     var pool = newWordPoolForSlash();
+    var unit = activeBookId() === 'phrases' ? '组' : '词';
     if (!pool.length) {
       setView(pageHead('斩！', '批量初筛：只分类，不背。') +
         emptyState({
           icon: '#i-zap',
-          title: '所有单词都处理完了',
+          title: '所有' + unit + '都处理完了',
           desc: '新词池已经空了。去「重斩生词」清理生词本，或到设置里重置进度再开一轮。',
           action: { href: '#/reslash', label: '去重斩生词' }
         }));
@@ -1120,58 +1433,60 @@
     setView(introPage({
       eyebrow: 'Slash · 斩',
       title: '斩！',
-      desc: '快速过一遍所有还没分类的词。',
+      desc: '快速过一遍所有还没分类的' + unit + '。',
       heading: '只回答会 / 不会',
-      lead: '这是纯分类模式：不进入背诵循环，适合先摸清词库底子。已作答的词立刻生效，中途退出也不丢。',
+      lead: '纯分类模式：不进入背诵流程，适合先摸清词库底子。已作答的' + unit + '立刻生效，中途退出也不丢。',
       steps: [
-        ['待分类', fmtNum(pool.length) + ' 个既不在「已斩」也不在「生词本」的词'],
-        ['会', '直接斩掉，之后不再出现'],
+        ['待分类', fmtNum(pool.length) + ' 个既不在「已斩」也不在「生词本」的' + unit],
+        ['会', '直接加入已斩，并记入「斩」记录'],
         ['不会', '放进生词本，之后可以「背生词」'],
-        ['随时退出', '未作答的词保持原状']
+        ['随时退出', '未作答的' + unit + '保持原状']
       ],
       action: 'flow-slash',
-      actionLabel: '开始批量初筛 · ' + fmtNum(pool.length) + ' 词',
-      note: '词多的时候可以分几次做，进度是即时的。',
+      actionLabel: '开始批量初筛 · ' + fmtNum(pool.length) + ' ' + unit,
+      note: '词多的时候可以分几次做，进度是即时的；会记录为「斩」。',
       side: [
-        ['待分类', fmtNum(pool.length) + '<small>词</small>'],
-        ['已斩', fmtNum(state.slashed.size) + '<small>词</small>'],
-        ['生词本', fmtNum(state.unslashed.size) + '<small>词</small>']
+        ['待分类', fmtNum(pool.length) + '<small>' + unit + '</small>'],
+        ['已斩', fmtNum(countActiveSet(state.slashed)) + '<small>' + unit + '</small>'],
+        ['生词本', fmtNum(countActiveSet(state.unslashed)) + '<small>' + unit + '</small>']
       ]
     }));
   }
 
   function newWordPoolForSlash() {
-    return WORDS.filter(function (w) {
-      return !state.slashed.has(w.no) && !state.unslashed.has(w.no);
-    }).map(function (w) { return w.no; });
+    return activeItems().filter(function (it) {
+      return !state.slashed.has(it.no) && !state.unslashed.has(it.no);
+    }).map(function (it) { return it.no; });
   }
 
   function viewReciteIntro() {
-    var pool = Array.from(state.unslashed).filter(function (no) {
-      return !state.recited.has(no) && WORD_MAP.has(no);
-    });
-    var resetBtn = state.recited.size
-      ? '<button type="button" class="btn btn-ghost" data-action="reset-recite" style="margin-left:8px">重置背词进度</button>'
+    var book = activeBookId();
+    var unit = book === 'phrases' ? '组' : '词';
+    var pool = activeItems().filter(function (it) {
+      return state.unslashed.has(it.no) && !state.recited.has(it.no);
+    }).map(function (it) { return it.no; });
+    var resetBtn = countActiveSet(state.recited)
+      ? '<button type="button" class="btn btn-ghost" data-action="reset-recite">重置本轮背词进度</button>'
       : '';
 
-    if (!state.unslashed.size) {
-      setView(pageHead('背生词', '从生词本抽 20 个，六步记牢。') +
+    if (!countActiveSet(state.unslashed)) {
+      setView(pageHead('背生词', '从生词本抽 20 个，按你配置的流程背。') +
         emptyState({
           icon: '#i-layers',
           title: '生词本还是空的',
-          desc: '先用「斩！」或「单词新学」筛出一批不会的词，它们会自动进入生词本。',
+          desc: '先用「斩！」或「现斩现学」筛出一批不会的' + unit + '，它们会自动进入生词本。',
           action: { href: '#/slash', label: '去斩词' }
         }));
       return;
     }
 
     if (!pool.length) {
-      setView(pageHead('背生词', '从生词本抽 20 个，六步记牢。') +
+      setView(pageHead('背生词', '从生词本抽 20 个，按你配置的流程背。') +
         emptyState({
           icon: '#i-layers',
           title: '本轮生词已经全部背完',
-          desc: '生词本共 ' + state.unslashed.size + ' 词，本轮已背 ' + state.recited.size +
-            ' 词。可以重斩让会的毕业，或重置背词再刷一轮。',
+          desc: '当前词书生词本共 ' + countActiveSet(state.unslashed) + ' ' + unit + '，本轮已背 ' + countActiveSet(state.recited) +
+            ' ' + unit + '。可以重斩让会的毕业，或重置背词再刷一轮。',
           action: { href: '#/reslash', label: '去重斩生词' }
         }) + '<div style="text-align:center;margin-top:14px">' + resetBtn + '</div>');
       return;
@@ -1180,36 +1495,38 @@
     setView(introPage({
       eyebrow: 'Recite · 背生词',
       title: '背生词',
-      desc: '一次 20 个，六步循环，直到 90% 以上过关。',
+      desc: '一次 20 个，按模块顺序自动往下走。',
       heading: '本轮还剩 ' + pool.length + ' 个生词',
-      lead: '从生词本里随机抽 ' + Math.min(STUDY_BATCH, pool.length) + ' 个。背两遍、测一遍、再背一遍、再测两遍，最后没过的留在待背池。',
+      lead: '从生词本里随机抽 ' + Math.min(STUDY_BATCH, pool.length) + ' 个。流程顺序、模块数量、每个模块的重测规则都在设置里独立配置。',
+      extra: '<div class="flow-preview"><span class="small muted">当前流程</span>' + flowChipsHtml() + '</div>',
       steps: [
-        ['背', '看词、看音标、看释义，建立第一印象'],
-        ['背', '再来一遍，尝试遮住释义回忆'],
-        ['测', '不看释义，回答会 / 不会'],
-        ['背', '把刚才卡住的词再扫一遍'],
-        ['测', '第二遍测试，检查记忆是否稳住'],
-        ['测', '第三遍测试，决定这一批的结算']
+        ['按流程走', '背诵模块手动完成；英译中 / 中译英拼写完成后自动进入下一部分'],
+        ['上一部分结果', '下一部分左上角会用绿 / 红小字显示上一部分对几个、错几个'],
+        ['模块重测', '每个英译中 / 拼写模块独立判断：错误率超过设定值时，对答错的词重测，最多到次数上限'],
+        ['结算', '所有模块结束后，只有全部通过（或在重测中通过）的词才写入本轮已背']
       ],
       action: 'flow-recite',
-      actionLabel: '开始背这一批 · ' + Math.min(STUDY_BATCH, pool.length) + ' 词',
+      actionLabel: '开始背这一批 · ' + Math.min(STUDY_BATCH, pool.length) + ' ' + unit,
       secondary: resetBtn,
-      note: '没过超过 ' + FAIL_PERCENT + '% 会自动全批加测；最终没过的词不写入本轮已背。',
+      note: '背生词和现斩现学的背诵阶段共用同一套流程配置。',
       side: [
-        ['生词本', fmtNum(state.unslashed.size) + '<small>词</small>'],
-        ['本轮待背', fmtNum(pool.length) + '<small>词</small>'],
-        ['本轮已背', fmtNum(state.recited.size) + '<small>词</small>']
+        ['生词本', fmtNum(countActiveSet(state.unslashed)) + '<small>' + unit + '</small>'],
+        ['本轮待背', fmtNum(pool.length) + '<small>' + unit + '</small>'],
+        ['本轮已背', fmtNum(countActiveSet(state.recited)) + '<small>' + unit + '</small>']
       ]
     }));
   }
 
   function viewReslashIntro() {
-    if (!state.unslashed.size) {
+    var book = activeBookId();
+    var unit = book === 'phrases' ? '组' : '词';
+    var count = countActiveSet(state.unslashed);
+    if (!count) {
       setView(pageHead('重斩生词', '把生词本重新过一遍，会的毕业。') +
         emptyState({
           icon: '#i-refresh',
           title: '生词本是空的',
-          desc: '没有可以重斩的词。先去筛一批生词吧。',
+          desc: '没有可以重斩的' + unit + '。先去筛一批生词吧。',
           action: { href: '#/slash', label: '去斩词' }
         }));
       return;
@@ -1218,146 +1535,382 @@
     setView(introPage({
       eyebrow: 'Re-slash · 重斩',
       title: '重斩生词',
-      desc: '生词本 ' + fmtNum(state.unslashed.size) + ' 词，一次重新分类。',
-      heading: '会的毕业，不会的留级',
-      lead: '重斩只改身份：答「会」移出生词本并加入已斩；答「不会」留在生词本，并计入本轮已背，避免马上又被抽到。',
+      desc: '生词本 ' + fmtNum(count) + ' ' + unit + '，一次重新分类。',
+      heading: '会的毕业，错的完全不动',
+      lead: '重斩只处理答「会」的' + unit + '：移出生词本并加入已斩。答「不会」的' + unit + '不做任何操作，也不计入本轮已背。',
       steps: [
-        ['全部生词', '把生词本里的 ' + fmtNum(state.unslashed.size) + ' 个词全部列出'],
-        ['会', '毕业：移出生词本，加入已斩'],
-        ['不会', '留级：仍在生词本，计入本轮已背'],
+        ['全部生词', '把生词本里的 ' + fmtNum(count) + ' 个' + unit + '全部列出'],
+        ['会', '毕业：移出生词本，加入已斩，记入「斩」记录'],
+        ['不会', '不做任何操作：仍在生词本，不加入本轮已背'],
         ['未作答', '保持原状态，不产生任何变化']
       ],
       action: 'flow-reslash',
-      actionLabel: '开始重斩 · ' + fmtNum(state.unslashed.size) + ' 词',
-      note: '重斩不会写入学习记录，只调整单词身份。',
+      actionLabel: '开始重斩 · ' + fmtNum(count) + ' ' + unit,
+      note: '答错的' + unit + '不会被标记为已背，也不会被移出生词本。',
       side: [
-        ['生词本', fmtNum(state.unslashed.size) + '<small>词</small>'],
-        ['本轮待背', fmtNum(reciteRemain()) + '<small>词</small>'],
-        ['已斩', fmtNum(state.slashed.size) + '<small>词</small>']
+        ['生词本', fmtNum(count) + '<small>' + unit + '</small>'],
+        ['本轮待背', fmtNum(reciteRemain()) + '<small>' + unit + '</small>'],
+        ['已斩', fmtNum(countActiveSet(state.slashed)) + '<small>' + unit + '</small>']
       ]
     }));
   }
 
+  /* ----------------------------- 词组 / 词库管理 ----------------------------- */
+
+  function itemBadgesHtml(no) {
+    var out = '';
+    if (state.slashed.has(no)) out += '<span class="status-chip slash">已斩</span>';
+    if (state.unslashed.has(no)) out += '<span class="status-chip book">生词本</span>';
+    if (state.recited.has(no)) out += '<span class="status-chip recited">已背</span>';
+    if (!out) out = '<span class="status-chip new">新词</span>';
+    return out;
+  }
+
+  function manageButtonsHtml(no) {
+    var inBook = state.unslashed.has(no);
+    var inSlash = state.slashed.has(no);
+    var inRec = state.recited.has(no);
+    return '<button type="button" class="mbtn' + (inBook ? ' is-on' : '') + '" data-action="manage" data-no="' + no +
+        '" data-op="' + (inBook ? 'out-book' : 'to-book') + '">' + (inBook ? '移出生词本' : '移入生词本') + '</button>' +
+      '<button type="button" class="mbtn' + (inSlash ? ' is-on' : '') + '" data-action="manage" data-no="' + no +
+        '" data-op="' + (inSlash ? 'unslash' : 'slash') + '">' + (inSlash ? '取消斩' : '斩') + '</button>' +
+      '<span class="mseg">' +
+        '<button type="button" class="mbtn mbtn-half' + (inRec ? ' is-on' : '') + '" data-action="manage" data-no="' + no + '" data-op="recited">已背</button>' +
+        '<button type="button" class="mbtn mbtn-half' + (!inRec ? ' is-on' : '') + '" data-action="manage" data-no="' + no + '" data-op="unrecited">未背</button>' +
+      '</span>';
+  }
+
+  function itemBriefHtml(it) {
+    if (isGroupItem(it)) {
+      return '<div class="m-title"><span class="m-word">' + esc(it.title) + '</span><span class="wl-imp">词组</span></div>' +
+        '<div class="m-phrases">' + it.phrases.map(function (ph) {
+          return '<div class="m-phrase"><span class="mp-en">' + esc(ph.w) + '</span>' +
+            (ph.p ? '<small>' + esc(ph.p) + '</small>' : '') + '<em>' + esc(ph.e) + '</em></div>';
+        }).join('') + '</div>';
+    }
+    return '<div class="m-line"><span class="m-word">' + esc(it.w) + '</span>' +
+      (it.p ? '<span class="m-phon">' + esc(it.p) + '</span>' : '') +
+      (it.imp ? '<span class="wl-imp">重点</span>' : '') + '</div>' +
+      '<div class="m-meaning">' + esc(it.e) + '</div>';
+  }
+
+  function manageRowHtml(it) {
+    var search = (it.w + ' ' + it.e + ' ' + (it.phrases ? it.phrases.map(function (p) { return p.w + ' ' + p.e; }).join(' ') : '')).toLowerCase();
+    return '<div class="manage-row" data-no="' + it.no + '" data-search="' + esc(search) + '">' +
+      '<div class="manage-info">' + itemBriefHtml(it) + '</div>' +
+      '<div class="manage-side">' +
+        '<div class="manage-tags">' + itemBadgesHtml(it.no) + '</div>' +
+        '<div class="manage-btns">' + manageButtonsHtml(it.no) + '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function manageListHtml(items) {
+    if (!items.length) return '';
+    return '<div class="panel manage-panel">' +
+      '<div class="manage-toolbar">' +
+        '<input type="search" id="word-search" class="search-input" placeholder="搜索单词 / 释义 / 词组…" autocomplete="off">' +
+        '<span class="search-count" id="search-count">共 ' + items.length + ' 条</span>' +
+      '</div>' +
+      '<div class="manage-list" id="manage-list">' + items.map(manageRowHtml).join('') + '</div>' +
+    '</div>';
+  }
+
+  function bindManageSearch() {
+    var input = document.getElementById('word-search');
+    if (!input) return;
+    var countEl = document.getElementById('search-count');
+    var q = App.pendingSearch || '';
+    if (q) input.value = q;
+    function apply() {
+      var v = String(input.value || '').trim().toLowerCase();
+      var rows = $$('#manage-list .manage-row');
+      var shown = 0;
+      rows.forEach(function (row) {
+        var hit = !v || (row.getAttribute('data-search') || '').indexOf(v) >= 0;
+        row.hidden = !hit;
+        if (hit) shown++;
+      });
+      if (countEl) countEl.textContent = v ? ('筛选 ' + shown + ' / ' + rows.length + ' 条') : ('共 ' + rows.length + ' 条');
+    }
+    input.addEventListener('input', apply);
+    App.pendingSearch = '';
+    apply();
+  }
+
+  function viewWordbook() {
+    var items = activeItems().filter(function (it) { return state.unslashed.has(it.no); });
+    var unit = activeBookId() === 'phrases' ? '组' : '词';
+    if (!items.length) {
+      setView(pageHead('生词本', '管理当前词书里所有「不会」的' + unit + '。') +
+        emptyState({
+          icon: '#i-book',
+          title: '生词本是空的',
+          desc: '在「斩！」「现斩现学」或「重斩生词」里标记为不会的' + unit + '会进入这里。',
+          action: { href: '#/slash', label: '去斩词' }
+        }));
+      return;
+    }
+    setView(
+      pageHead('生词本', '当前词书 ' + esc(bookName(activeBookId())) + ' · 共 ' + items.length + ' ' + unit +
+        '。每个' + unit + '后面可直接管理：移出 / 移入生词本、斩 / 取消斩、标记已背 / 未背。') +
+      manageListHtml(items)
+    );
+    bindManageSearch();
+  }
+
+  function viewSlashed() {
+    var items = activeItems().filter(function (it) { return state.slashed.has(it.no); });
+    var unit = activeBookId() === 'phrases' ? '组' : '词';
+    if (!items.length) {
+      setView(pageHead('已斩列表', '查看和管理当前词书里已经斩掉的' + unit + '。') +
+        emptyState({
+          icon: '#i-check',
+          title: '还没有已斩的' + unit,
+          desc: '初筛时标记为「会」的' + unit + '会进入这里。',
+          action: { href: '#/slash', label: '去斩词' }
+        }));
+      return;
+    }
+    setView(
+      pageHead('已斩列表', '当前词书 ' + esc(bookName(activeBookId())) + ' · 共 ' + fmtNum(items.length) + ' ' + unit +
+        '。可以取消斩、移入生词本或标记已背 / 未背。') +
+      manageListHtml(items)
+    );
+    bindManageSearch();
+  }
+
+  function viewPhrases() {
+    if (activeBookId() !== 'phrases') {
+      setView(pageHead('词组专练', '相似词组捆绑记忆：组内分别打乱，身份操作以整组为单位。') +
+        '<div class="panel" style="padding:26px;text-align:center">' +
+          '<div class="empty-ico" style="margin:0 auto 14px"><svg class="ic"><use href="#i-grid"></use></svg></div>' +
+          '<h2 style="font-size:18px">切换到「常用词组」词书</h2>' +
+          '<p class="muted" style="margin:8px auto 18px;max-width:460px;font-size:13px">词组专练只对词组词书生效。切换后，首页、现斩现学、背生词、记录都会只显示词组的内容；3500 词进度不会丢失。</p>' +
+          '<button type="button" class="btn btn-primary" data-action="switch-book" data-book="phrases">切换到常用词组</button>' +
+        '</div>');
+      return;
+    }
+    var groups = PHRASE_ITEMS;
+    var cards = groups.map(function (it) {
+      var ordered = shuffle(it.phrases.map(function (_, k) { return k; })).map(function (k) { return it.phrases[k]; });
+      return '<article class="panel phrase-card" data-no="' + it.no + '">' +
+        '<div class="phrase-head">' +
+          '<div><h2>' + esc(it.title) + '</h2><span class="small muted">' + it.phrases.length + ' 个词组 · 组内顺序每次打乱</span></div>' +
+          '<div class="manage-tags">' + itemBadgesHtml(it.no) + '</div>' +
+        '</div>' +
+        '<div class="phrase-list">' + ordered.map(function (ph, k) {
+          return '<div class="phrase-line"><span class="wp-no">' + (k + 1) + '</span>' +
+            '<span class="pl-en">' + esc(ph.w) + '</span><span class="pl-zh">' + esc(ph.e) + '</span></div>';
+        }).join('') + '</div>' +
+        '<div class="phrase-actions">' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="phrase-test" data-no="' + it.no + '" data-mode="recite"><svg class="ic"><use href="#i-book"></use></svg>背诵</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="phrase-test" data-no="' + it.no + '" data-mode="test"><svg class="ic"><use href="#i-layers"></use></svg>英译中</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="phrase-test" data-no="' + it.no + '" data-mode="spell"><svg class="ic"><use href="#i-spark"></use></svg>拼写</button>' +
+          '<span class="phrase-manage">' + manageButtonsHtml(it.no) + '</span>' +
+        '</div>' +
+      '</article>';
+    }).join('');
+    setView(
+      pageHead('词组专练', '29 组相似词组。每组的几个词组捆绑成一个整体：背诵 / 测试时组内分别打乱；加入生词本、已斩、已背时整组一起操作。') +
+      '<div class="phrase-grid">' + cards + '</div>'
+    );
+  }
+
   /* ----------------------------- 记录 ----------------------------- */
+
+  function recordSourceHtml(r) {
+    var parts = [];
+    (r.sourceIds || []).forEach(function (id) {
+      var src = recordById(id);
+      if (src) parts.push('<a class="source-link" href="#/records/' + src.type + '/' + src.date + '/' + encodeURIComponent(src.id) + '">' + esc(src.id) + '</a>');
+      else parts.push('<span class="source-missing">' + esc(id) + '</span>');
+    });
+    if (r.legacySrc) parts.push('<span class="source-legacy">旧来源：' + esc(r.legacySrc) + '</span>');
+    if (!parts.length) return '';
+    if (parts.length > 6) {
+      return '<details class="rec-source"><summary>来源记录 ' + parts.length + ' 条</summary><div class="source-links">' + parts.join(' ') + '</div></details>';
+    }
+    return '<div class="rec-source">来源：' + parts.join(' ') + '</div>';
+  }
+
+  function recordTagsHtml(r) {
+    var tags = '';
+    if (r.managed) tags += '<span class="tag tag-manage">管理记录</span>';
+    if (r.review) tags += '<span class="tag tag-review">复习</span>';
+    if (r.legacyType === 'learn') tags += '<span class="tag tag-legacy">旧版 learn</span>';
+    if (r.actions && r.actions.length && !r.managed) tags += '<span class="tag">' + esc(r.actions.join(' / ')) + '</span>';
+    return tags;
+  }
 
   function viewRecords(params) {
     var type = params[0];
     var date = params[1];
-
-    if (TYPES.indexOf(type) >= 0 && date) {
-      viewRecordDetail(type, date);
+    var recordId = params[2];
+    if (RECORD_TYPES.indexOf(type) >= 0) {
+      if (recordId) { viewRecordDetail(type, date, recordId); return; }
+      if (date) { viewRecordDate(type, date); return; }
+      viewRecordType(type);
       return;
     }
-    if (type && TYPES.indexOf(type) < 0) { type = 'learn'; }
+    viewRecordOverview();
+  }
 
-    var active = type || 'learn';
+  function viewRecordOverview() {
+    var book = activeBookId();
     var stats = {};
-    TYPES.forEach(function (t) { stats[t] = typeStats(t); });
-
-    var recs = state.records.filter(function (r) { return r.type === active; });
-    var byDate = new Map();
-    recs.forEach(function (r) {
-      if (!byDate.has(r.date)) byDate.set(r.date, []);
-      byDate.get(r.date).push(r);
-    });
-    var dates = Array.from(byDate.keys()).sort().reverse();
-    var maxCount = 1;
-    var dateInfo = dates.map(function (d) {
-      var rs = byDate.get(d);
-      var ids = new Set();
-      rs.forEach(function (r) { r.ids.forEach(function (no) { ids.add(no); }); });
-      if (ids.size > maxCount) maxCount = ids.size;
-      return { date: d, records: rs.length, words: ids.size };
-    });
-
-    var tabs = TYPES.map(function (t) {
-      return '<a class="type-tab ' + (t === active ? 'is-active' : '') + '" href="#/records/' + t + '">' +
-        esc(TYPE_NAME[t]) + '<span class="pill">' + stats[t].days + '</span></a>';
+    RECORD_TYPES.forEach(function (t) { stats[t] = typeStats(t); });
+    var cards = RECORD_TYPES.map(function (t) {
+      var s = stats[t];
+      var has = s.records > 0;
+      return '<div class="panel rec-cat rec-cat-' + t + '">' +
+        '<div class="rec-cat-top">' + badge(t) + '<span class="rec-cat-count">' + fmtNum(s.records) + ' 条记录</span></div>' +
+        '<strong class="rec-cat-num">' + fmtNum(s.words) + '</strong><span class="rec-cat-unit">' + esc(activeBookId() === 'phrases' ? '组' : '词') + ' · ' + s.days + ' 天</span>' +
+        '<div class="rec-cat-actions">' +
+          '<a class="btn btn-ghost btn-sm" href="#/records/' + t + '">查看记录</a>' +
+          (has ? '<button type="button" class="btn btn-soft btn-sm" data-action="retest-type" data-type="' + t + '">重测本类</button>' : '') +
+        '</div>' +
+      '</div>';
     }).join('');
 
+    setView(
+      pageHead('学习记录', '当前词书：' + esc(bookName(book)) + '。先按四大类，再按日期，再按每条记录；每一级都可以重测。') +
+      '<section class="rec-cat-grid">' + cards + '</section>' +
+      '<div class="notice" style="margin-top:16px"><svg class="ic"><use href="#i-spark"></use></svg><span>记录类型固定为：斩 / 背生词 / 重测通过 / 重测不会。旧版存档导入后，learn 会迁移为带「复习」标记的背生词记录。</span></div>'
+    );
+  }
+
+  function viewRecordType(type) {
+    var book = activeBookId();
+    var recs = state.records.filter(function (r) { return r.type === type && r.book === book; }).sort(cmpAsc);
+    var byDate = {};
+    recs.forEach(function (r) {
+      if (!byDate[r.date]) byDate[r.date] = [];
+      byDate[r.date].push(r);
+    });
+    var dates = Object.keys(byDate).sort().reverse();
+    var totalWords = {};
+    recs.forEach(function (r) { r.ids.forEach(function (no) { totalWords[no] = 1; }); });
+    var totalCount = Object.keys(totalWords).length;
+    var unit = book === 'phrases' ? '组' : '词';
+
     var listHtml;
-    if (!dateInfo.length) {
+    if (!dates.length) {
       listHtml = emptyState({
         icon: '#i-chart',
-        title: '这个分类还没有记录',
-        desc: '完成一次「' + TYPE_NAME[active] + '」后，这里会按日期汇总。',
-        action: { href: '#/home', label: '回首页' }
+        title: '「' + typeName(type) + '」还没有记录',
+        desc: '完成一次相关操作后，这里会按日期汇总。',
+        action: { href: '#/records', label: '返回四大类' }
       });
     } else {
-      listHtml = '<div class="panel date-list">' + dateInfo.map(function (d) {
-        var w = maxCount ? Math.max(6, Math.round(d.words / maxCount * 100)) : 6;
-        return '<a class="date-row" href="#/records/' + active + '/' + encodeURIComponent(d.date) + '">' +
-          '<span class="date-day">' + esc(fmtDateCN(d.date)) +
-            '<small>' + esc(relativeDays(daysBetween(d.date, todayISO()))) + ' · ' + esc(weekdayCN(d.date)) + '</small></span>' +
-          '<span class="date-bar"><i style="width:' + w + '%"></i></span>' +
-          '<span class="date-meta"><b>' + d.words + ' 词</b>' + d.records + ' 条记录</span>' +
-          '<svg class="ic chev"><use href="#i-arrow"></use></svg>' +
-          '</a>';
+      listHtml = '<div class="panel date-list">' + dates.map(function (d) {
+        var rs = byDate[d];
+        var ids = {};
+        rs.forEach(function (r) { r.ids.forEach(function (no) { ids[no] = 1; }); });
+        var cnt = Object.keys(ids).length;
+        return '<div class="date-row date-row-v2">' +
+          '<a class="date-main" href="#/records/' + type + '/' + d + '">' +
+            '<span class="date-day">' + esc(fmtDateCN(d)) + '<small>' + esc(relativeDays(daysBetween(d, todayISO()))) + ' · ' + esc(weekdayCN(d)) + ' · ' + dateId(d) + '</small></span>' +
+            '<span class="date-meta"><b>' + cnt + ' ' + unit + '</b>' + rs.length + ' 条记录</span>' +
+            '<svg class="ic chev"><use href="#i-arrow"></use></svg>' +
+          '</a>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-action="retest-date" data-type="' + type + '" data-date="' + d + '">重测当天</button>' +
+        '</div>';
       }).join('') + '</div>';
     }
 
     setView(
-      pageHead('学习记录', '每一次初筛、背诵、复习和重测都在这里。') +
-      '<section class="overview-grid">' + TYPES.map(function (t) {
-        return '<div class="overview-card"><span class="label"><i style="color:' + typeColor(t) + '"></i>' +
-          esc(TYPE_NAME[t]) + '</span><strong>' + stats[t].words + '</strong>' +
-          '<small>' + stats[t].days + ' 天 · ' + stats[t].records + ' 条</small></div>';
-      }).join('') + '</section>' +
-      '<div class="type-tabs">' + tabs + '</div>' +
-      listHtml
+      '<div class="page-head"><div><a class="small muted" href="#/records">← 返回四大类</a>' +
+        '<h1 style="margin-top:6px">' + typeName(type) + '</h1>' +
+        '<p>' + esc(bookName(book)) + ' · ' + recs.length + ' 条记录 · ' + totalCount + ' ' + unit + '</p></div>' +
+        '<div class="page-head-side">' + badge(type) +
+          (recs.length ? '<button type="button" class="btn btn-primary btn-sm" data-action="retest-type" data-type="' + type + '">' +
+            '<svg class="ic"><use href="#i-rotate"></use></svg>重测本类 · ' + totalCount + ' ' + unit + '</button>' : '') +
+        '</div>' +
+      '</div>' + listHtml
     );
   }
 
-  function typeColor(t) {
-    if (t === 'learn') return '#7ea6ff';
-    if (t === 'recite') return '#f0b45c';
-    if (t === 'retest_pass') return '#5ac48c';
-    return '#e2707e';
-  }
-
-  function viewRecordDetail(type, date) {
-    var recs = state.records.filter(function (r) {
-      return r.type === type && r.date === date;
-    }).sort(cmpAsc);
-
-    var ids = new Set();
-    recs.forEach(function (r) { r.ids.forEach(function (no) { ids.add(no); }); });
-
+  function viewRecordDate(type, date) {
+    var book = activeBookId();
+    var recs = state.records.filter(function (r) { return r.type === type && r.date === date && r.book === book; }).sort(cmpAsc);
+    var ids = {};
+    recs.forEach(function (r) { r.ids.forEach(function (no) { ids[no] = 1; }); });
+    var count = Object.keys(ids).length;
+    var unit = book === 'phrases' ? '组' : '词';
     if (!recs.length) {
-      setView(pageHead('记录明细', esc(TYPE_NAME[type] + ' · ' + fmtDateCN(date))) +
+      setView(pageHead('记录明细', typeName(type) + ' · ' + esc(fmtDateCN(date))) +
         emptyState({ icon: '#i-chart', title: '这一天没有记录', desc: '可能已被清理，或链接里的日期不正确。', action: { href: '#/records/' + type, label: '返回列表' } }));
       return;
     }
 
     var rows = recs.map(function (r) {
-      return '<div class="entry-row">' +
-        '<span class="entry-time">' + esc(r.time) + '</span>' +
-        '<div class="entry-main"><strong>' + r.ids.length + ' 个词</strong>' +
-          (r.src ? '<span>← 来自 ' + esc(r.src) + '</span>' : '<span>' + esc(TYPE_NAME[type]) + '</span>') +
+      return '<div class="rec-card">' +
+        '<div class="rec-card-head">' +
+          '<div class="rec-card-title">' + badge(r.type) + recordTagsHtml(r) +
+            '<strong>' + r.ids.length + ' ' + unit + '</strong>' +
+          '</div>' +
+          '<div class="rec-card-actions">' +
+            '<a class="btn btn-ghost btn-sm" href="#/records/' + type + '/' + date + '/' + encodeURIComponent(r.id) + '">查看词汇</a>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-action="retest-record" data-id="' + esc(r.id) + '">重测此条</button>' +
+          '</div>' +
         '</div>' +
-        '<span class="entry-count">' + r.ids.slice(0, 3).map(function (no) {
-          var w = WORD_MAP.get(no);
-          return w ? esc(w.w) : '#' + no;
-        }).join(' · ') + (r.ids.length > 3 ? ' …' : '') + '</span>' +
+        '<div class="rec-meta">' +
+          '<span>日期 <b>' + esc(r.date) + '</b>（' + dateId(r.date) + '）</span>' +
+          '<span>时间 <b>' + esc(r.time) + '</b></span>' +
+          '<span>编号 <b class="mono">' + esc(r.id) + '</b></span>' +
+          '<span>词数 <b>' + r.ids.length + '</b></span>' +
+        '</div>' +
+        recordSourceHtml(r) +
       '</div>';
     }).join('');
 
     setView(
-      '<div class="page-head"><div><a class="small muted" href="#/records/' + type + '">← 返回 ' + esc(TYPE_NAME[type]) + ' 列表</a>' +
+      '<div class="page-head"><div><a class="small muted" href="#/records/' + type + '">← 返回 ' + typeName(type) + ' 日期列表</a>' +
         '<h1 style="margin-top:6px">' + esc(fmtDateCN(date)) + '</h1>' +
-        '<p>' + esc(weekdayCN(date)) + ' · ' + recs.length + ' 条记录 · ' + ids.size + ' 个不重复的词</p></div>' +
-        '<div class="page-head-side">' + badge(type) + '</div>' +
-      '</div>' +
-      '<div class="panel">' +
-        '<div class="date-detail-head">' +
-          '<div><h2>当天明细</h2><p class="small muted">按时间顺序排列，可对当天全部词做一次重测。</p></div>' +
-          '<button type="button" class="btn btn-primary btn-sm" data-action="retest" data-type="' + type +
-            '" data-date="' + esc(date) + '">' +
-            '<svg class="ic"><use href="#i-rotate"></use></svg>全部复习 · ' + ids.size + ' 词</button>' +
+        '<p>' + esc(weekdayCN(date)) + ' · ' + recs.length + ' 条记录 · ' + count + ' ' + unit + '</p></div>' +
+        '<div class="page-head-side">' + badge(type) +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="retest-date" data-type="' + type + '" data-date="' + date + '">' +
+            '<svg class="ic"><use href="#i-rotate"></use></svg>重测当天 · ' + count + ' ' + unit + '</button>' +
         '</div>' +
-        '<div class="entry-list">' + rows + '</div>' +
       '</div>' +
-      '<p class="small muted" style="margin-top:12px">重测结果会分别记入「重测通过 / 重测不会」，不会改变单词身份和复习排期。</p>'
+      '<div class="rec-list">' + rows + '</div>'
+    );
+  }
+
+  function viewRecordDetail(type, date, recordId) {
+    var r = recordById(recordId);
+    var book = activeBookId();
+    var unit = book === 'phrases' ? '组' : '词';
+    if (!r || r.type !== type || r.date !== date) {
+      setView(pageHead('记录明细', '没有找到这条记录') +
+        emptyState({ icon: '#i-chart', title: '记录不存在', desc: '记录编号可能已被清理或链接不正确。', action: { href: '#/records', label: '返回记录首页' } }));
+      return;
+    }
+    var items = r.ids.map(function (no) { return ITEM_MAP.get(no); }).filter(Boolean);
+    setView(
+      '<div class="page-head"><div><a class="small muted" href="#/records/' + type + '/' + date + '">← 返回 ' + esc(fmtDateCN(date)) + ' 的' + typeName(type) + '记录</a>' +
+        '<h1 style="margin-top:6px;font-size:24px">记录 <span class="mono">' + esc(r.id) + '</span></h1>' +
+        '<p>' + esc(r.date) + ' ' + esc(r.time) + ' · ' + typeName(type) + ' · ' + r.ids.length + ' ' + unit + '</p></div>' +
+        '<div class="page-head-side">' + badge(r.type) + recordTagsHtml(r) +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="retest-record" data-id="' + esc(r.id) + '">' +
+            '<svg class="ic"><use href="#i-rotate"></use></svg>重测此条 · ' + r.ids.length + ' ' + unit + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<section class="panel rec-detail-meta">' +
+        '<dl class="kv-list">' +
+          '<div class="kv"><dt>记录编号</dt><dd class="mono">' + esc(r.id) + '</dd></div>' +
+          '<div class="kv"><dt>日期编号</dt><dd class="mono">' + dateId(r.date) + '</dd></div>' +
+          '<div class="kv"><dt>开始日期</dt><dd>' + esc(r.date) + '</dd></div>' +
+          '<div class="kv"><dt>开始时间</dt><dd class="mono">' + esc(r.time) + '</dd></div>' +
+          '<div class="kv"><dt>记录类型</dt><dd>' + typeName(r.type) + '</dd></div>' +
+          '<div class="kv"><dt>涉及词数</dt><dd>' + r.ids.length + '</dd></div>' +
+          (r.actions && r.actions.length ? '<div class="kv"><dt>操作</dt><dd>' + esc(r.actions.join(' / ')) + '</dd></div>' : '') +
+        '</dl>' +
+        recordSourceHtml(r) +
+      '</section>' +
+      '<div class="section-head"><h2>涉及的' + unit + '（可直接管理）</h2><span class="small muted">当前词书：' + esc(bookName(book)) + '</span></div>' +
+      '<div class="panel manage-panel"><div class="manage-list">' + items.map(manageRowHtml).join('') + '</div></div>'
     );
   }
 
@@ -1367,34 +1920,49 @@
 
   function exportList(kind) {
     var a = arrange();
-    return WORDS.filter(function (w) {
-      if (kind === 1) return !state.slashed.has(w.no);
-      if (kind === 2) return a.unlearn.has(w.no);
-      if (kind === 3) return state.unslashed.has(w.no);
-      return state.unslashed.has(w.no) && !state.recited.has(w.no);
+    var items = activeItems();
+    return items.filter(function (it) {
+      if (kind === 1) return !state.slashed.has(it.no);
+      if (kind === 2) return a.unlearn.has(it.no);
+      if (kind === 3) return state.unslashed.has(it.no);
+      return state.unslashed.has(it.no) && !state.recited.has(it.no);
     });
   }
 
   function exportText(list) {
-    var head = list.length + ' words, exported at ' + todayISO() + '\n\n';
-    return head + list.map(function (w, i) {
-      var num = String(i + 1);
+    var unit = activeBookId() === 'phrases' ? 'groups' : 'words';
+    var head = list.length + ' ' + unit + ', exported at ' + todayISO() + '\n\n';
+    var idx = 0;
+    return head + list.map(function (it) {
+      idx++;
+      var num = String(idx);
       while (num.length < 5) num = ' ' + num;
-      return num + '. ' + w.w + '  #  ' + w.e;
+      if (isGroupItem(it)) {
+        return num + '. [' + it.title + ']\n' + it.phrases.map(function (ph) {
+          return '        - ' + ph.w + '  #  ' + ph.e;
+        }).join('\n');
+      }
+      return num + '. ' + it.w + '  #  ' + it.e;
     }).join('\n') + '\n';
   }
 
   function exportDicText(list) {
-    return list.length + '\n' + list.map(function (w) {
-      return w.w + ' # ' + w.e + ' # ' + (w.imp ? 1 : 0);
-    }).join('\n') + '\n';
+    var lines = list.map(function (it) {
+      if (isGroupItem(it)) {
+        return it.title + ' # ' + it.phrases.map(function (ph) { return ph.w + '=' + ph.e; }).join('；') + ' # 0';
+      }
+      return it.w + ' # ' + it.e + ' # ' + (it.imp ? 1 : 0);
+    });
+    return list.length + '\n' + lines.join('\n') + '\n';
   }
 
   function viewExport() {
+    var isPhrases = activeBookId() === 'phrases';
+    var unit = isPhrases ? '组' : '词';
     var opts = [
-      [1, '全部未斩的词', '包含生词本和正在复习的词'],
-      [2, '仅从未学过的词', '不在已斩、也不在复习周期里'],
-      [3, '生词本全部', '当前「不会」的词'],
+      [1, '全部未斩的' + unit, '包含生词本和正在复习的' + unit],
+      [2, '仅从未学过的' + unit, '不在已斩、也不在复习周期里'],
+      [3, '生词本全部', '当前「不会」的' + unit],
       [4, '生词本里还没背的', '本轮待背池']
     ];
     var list = exportList(exportKind);
@@ -1404,7 +1972,7 @@
     if (lines.length > 90) preview += '\n… 其余 ' + (lines.length - 90) + ' 行在下载文件里';
 
     setView(
-      pageHead('导出生词', '把词单带走：打印、导入 Anki，或者单独刷这一批。') +
+      pageHead('导出生词', '当前词书：' + esc(bookName(activeBookId())) + '。把词单带走：打印、导入 Anki，或者单独刷这一批。') +
       '<div class="export-layout">' +
         '<div class="panel" style="padding:18px">' +
           '<div class="export-options">' + opts.map(function (o) {
@@ -1420,10 +1988,10 @@
               '<svg class="ic"><use href="#i-download"></use></svg>词典格式</button>' +
             '<button type="button" class="btn btn-ghost btn-sm" data-action="export-copy">复制清单</button>' +
           '</div>' +
-          '<p class="small muted" style="margin-top:12px">词典格式为「单词 # 释义 # 重要度」，可被原 C++ 版程序直接读取。</p>' +
+          '<p class="small muted" style="margin-top:12px">词组词书的词典格式为「组名 # 词组=释义；… # 0」；单词词书仍可被原 C++ 版程序读取。</p>' +
         '</div>' +
         '<div class="panel" style="overflow:hidden">' +
-          '<div class="preview-head"><strong>预览</strong><span>' + list.length + ' 词 · ' + todayISO() + '</span></div>' +
+          '<div class="preview-head"><strong>预览</strong><span>' + list.length + ' ' + unit + ' · ' + todayISO() + '</span></div>' +
           '<pre class="preview">' + esc(preview) + '</pre>' +
         '</div>' +
       '</div>'
@@ -1432,14 +2000,77 @@
 
   /* ----------------------------- 设置 ----------------------------- */
 
+  function moduleCardHtml(m, idx, total) {
+    var graded = m.type !== 'recite';
+    var enabled = graded && m.retestEnabled !== false;
+    var rule = graded
+      ? (enabled ? '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮' : '不重测')
+      : '浏览，不计分';
+    return '<div class="module-card type-' + m.type + '" data-idx="' + idx + '">' +
+      '<div class="module-head">' +
+        '<span class="module-index">' + pad2(idx + 1) + '</span>' +
+        '<span class="module-type">' + MODULE_TYPES[m.type] + '</span>' +
+        '<span class="module-rule">' + esc(rule) + '</span>' +
+        '<span class="module-ctrl">' +
+          '<button type="button" class="icon-btn mini" data-action="module-up" data-idx="' + idx + '" aria-label="上移"' + (idx === 0 ? ' disabled' : '') + '>↑</button>' +
+          '<button type="button" class="icon-btn mini" data-action="module-down" data-idx="' + idx + '" aria-label="下移"' + (idx === total - 1 ? ' disabled' : '') + '>↓</button>' +
+          '<button type="button" class="icon-btn mini danger" data-action="module-del" data-idx="' + idx + '" aria-label="删除">×</button>' +
+        '</span>' +
+      '</div>' +
+      (graded ? '<div class="module-opts">' +
+        '<label class="mcheck"><input type="checkbox" data-module-field="retestEnabled"' + (enabled ? ' checked' : '') + '> <span>未通过时重测</span></label>' +
+        '<label class="mnum">错误率 &gt; <input type="number" min="0" max="100" step="1" data-module-field="retestErrorRate" value="' +
+          (m.retestErrorRate != null ? m.retestErrorRate : 10) + '"' + (enabled ? '' : ' disabled') + '> %</label>' +
+        '<label class="mnum">最多 <input type="number" min="0" max="999" step="1" data-module-field="retestMax" value="' +
+          (m.retestMax != null ? m.retestMax : 20) + '"' + (enabled ? '' : ' disabled') + '> 轮</label>' +
+      '</div>' : '') +
+    '</div>';
+  }
+
+  function moduleConfigHtml() {
+    var mods = state.settings.modules;
+    return '<div class="module-list">' + mods.map(function (m, i) {
+      return moduleCardHtml(m, i, mods.length);
+    }).join('') + '</div>' +
+    '<div class="module-add">' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="module-add" data-type="recite">＋ 背诵</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="module-add" data-type="en2zh">＋ 英译中</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="module-add" data-type="zh2en">＋ 中译英拼写</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm module-reset" data-action="module-reset">恢复默认流程</button>' +
+    '</div>' +
+    '<p class="small muted" style="margin-top:10px">每个模块独立设置重测；错误率 = 错词数 ÷ 本轮词数 × 100%。只有错误率严格大于阈值才会重测，重测只考答错的词，最多重测到次数上限。</p>' +
+    '<div class="flow-preview" style="margin-top:12px"><span class="small muted">预览</span>' + flowChipsHtml() + '</div>';
+  }
+
   function viewSettings() {
     var s = state.settings;
     var st = speechStatus();
     var voiceNote = speechNoteText();
+    var book = activeBookId();
+    var unit = book === 'phrases' ? '组' : '词';
 
     setView(
-      pageHead('设置', '朗读、数据备份与进度管理。') +
+      pageHead('设置', '词书、背生词流程、朗读、数据与进度管理。') +
       '<div class="settings-stack">' +
+
+        '<section class="panel settings-panel">' +
+          '<h2>词书</h2><p>切换后，首页、现斩现学、背生词、记录和词库管理都只显示当前词书；两本词书的进度互不影响。</p>' +
+          '<div class="book-switch" style="margin-top:12px">' + BOOK_IDS.map(function (id) {
+            var b = BOOKS[id];
+            var on = id === book;
+            return '<button type="button" class="book-pill' + (on ? ' is-active' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') +
+              '" data-action="switch-book" data-book="' + id + '">' +
+              '<span class="book-pill-name">' + esc(b.name) + '</span>' +
+              '<span class="book-pill-meta">' + fmtNum(b.items.length) + (id === 'phrases' ? ' 组' : ' 词') + ' · ' + esc(b.desc) + '</span></button>';
+          }).join('') + '</div>' +
+          '<p class="small muted" style="margin-top:10px">当前：' + esc(bookName(book)) + '，已斩 ' + countActiveSet(state.slashed) + ' / 生词本 ' + countActiveSet(state.unslashed) +
+            ' / 本轮已背 ' + countActiveSet(state.recited) + '（单位：' + unit + '）</p>' +
+        '</section>' +
+
+        '<section class="panel settings-panel">' +
+          '<h2>背生词流程</h2><p>背生词与「现斩现学」的背诵阶段共用这套流程。三种模块任意数量、任意顺序；背诵模块只浏览，英译中与中译英拼写自动判分并可独立设置重测。</p>' +
+          '<div style="margin-top:14px">' + moduleConfigHtml() + '</div>' +
+        '</section>' +
 
         '<section class="panel settings-panel">' +
           '<h2>朗读</h2><p id="speech-note">' + esc(voiceNote) + '</p>' +
@@ -1450,7 +2081,7 @@
               '" aria-label="启用语音" data-action="toggle-voice"></button>' +
           '</div>' +
           '<div class="setting-row">' +
-            '<div class="setting-copy"><strong>自动朗读</strong><span>每翻到一个新词时自动读一遍</span></div>' +
+            '<div class="setting-copy"><strong>自动朗读</strong><span>每翻到一个新词时自动读一遍（拼写模块不朗读，避免泄题）</span></div>' +
             '<button type="button" class="switch" role="switch" aria-checked="' + (s.autoSpeak ? 'true' : 'false') +
               '" aria-label="自动朗读" data-action="toggle-autospeak"></button>' +
           '</div>' +
@@ -1472,13 +2103,13 @@
         '</section>' +
 
         '<section class="panel settings-panel">' +
-          '<h2>数据</h2><p>进度保存在当前浏览器的 localStorage，不会上传到任何服务器。</p>' +
+          '<h2>数据</h2><p>进度保存在当前浏览器的 localStorage，不会上传到任何服务器。以下操作都使用同一份存档格式（新格式 v2，同时兼容旧版 v1）。</p>' +
           '<div class="setting-row">' +
             '<div class="setting-copy"><strong>复制存档到剪贴板</strong><span>把当前全部进度复制成 JSON 文本，可直接粘贴到另一台设备</span></div>' +
             '<button type="button" class="btn btn-ghost btn-sm" data-action="copy-backup">复制存档</button>' +
           '</div>' +
           '<div class="setting-row">' +
-            '<div class="setting-copy"><strong>粘贴导入存档</strong><span>打开输入框，粘贴之前复制的 JSON 后覆盖当前进度</span></div>' +
+            '<div class="setting-copy"><strong>粘贴导入存档</strong><span>打开输入框，粘贴新格式或旧格式 JSON 后覆盖当前进度</span></div>' +
             '<button type="button" class="btn btn-ghost btn-sm" data-action="paste-import">粘贴导入</button>' +
           '</div>' +
           '<div class="setting-row">' +
@@ -1486,12 +2117,12 @@
             '<button type="button" class="btn btn-ghost btn-sm" data-action="backup">导出文件</button>' +
           '</div>' +
           '<div class="setting-row">' +
-            '<div class="setting-copy"><strong>从文件导入</strong><span>选择之前导出的备份 JSON 文件</span></div>' +
+            '<div class="setting-copy"><strong>从文件导入</strong><span>选择之前导出的备份 JSON 文件（新旧格式都支持）</span></div>' +
             '<button type="button" class="btn btn-ghost btn-sm" data-action="import">选择文件</button>' +
           '</div>' +
           '<div class="setting-row">' +
             '<div class="setting-copy"><strong>恢复初始进度</strong><span>回到 C++ 版存档的初始状态（已斩 ' +
-              fmtNum((SEED.slashed || []).length) + ' / 生词本 ' + fmtNum((SEED.unslashed || []).length) + '）</span></div>' +
+              fmtNum((SEED.slashed || []).length) + ' / 生词本 ' + fmtNum((SEED.unslashed || []).length) + '，流程与设置也恢复默认）</span></div>' +
             '<button type="button" class="btn btn-ghost btn-sm" data-action="reset-seed">恢复</button>' +
           '</div>' +
           '<div class="setting-row">' +
@@ -1502,13 +2133,14 @@
         '</section>' +
 
         '<section class="panel settings-panel">' +
-          '<h2>关于</h2><p>main.cpp 的静态网页移植版，逻辑保持一致，交互改成每页 20 词的列表。</p>' +
+          '<h2>关于</h2><p>main.cpp 的静态网页移植版 · v2：词书目、模块化背生词流程、新记录体系、词库管理与词组子系统。</p>' +
           '<dl class="kv-list" style="margin-top:6px">' +
-            '<div class="kv"><dt>词库</dt><dd>' + fmtNum(TOTAL) + '<small>词</small></dd></div>' +
-            '<div class="kv"><dt>已斩</dt><dd>' + fmtNum(state.slashed.size) + '<small>词</small></dd></div>' +
-            '<div class="kv"><dt>生词本</dt><dd>' + fmtNum(state.unslashed.size) + '<small>词</small></dd></div>' +
-            '<div class="kv"><dt>记录</dt><dd>' + fmtNum(state.records.length) + '<small>条</small></dd></div>' +
-            '<div class="kv"><dt>版本</dt><dd style="font-size:14px">Web 1.0</dd></div>' +
+            '<div class="kv"><dt>当前词书</dt><dd style="font-size:14px">' + esc(bookName(book)) + '</dd></div>' +
+            '<div class="kv"><dt>词书条目</dt><dd>' + fmtNum(bookTotal()) + '<small>' + unit + '</small></dd></div>' +
+            '<div class="kv"><dt>已斩</dt><dd>' + fmtNum(countActiveSet(state.slashed)) + '<small>' + unit + '</small></dd></div>' +
+            '<div class="kv"><dt>生词本</dt><dd>' + fmtNum(countActiveSet(state.unslashed)) + '<small>' + unit + '</small></dd></div>' +
+            '<div class="kv"><dt>记录</dt><dd>' + fmtNum(state.records.filter(function (r) { return r.book === book; }).length) + '<small>条</small></dd></div>' +
+            '<div class="kv"><dt>版本</dt><dd style="font-size:14px">Web 2.0</dd></div>' +
           '</dl>' +
         '</section>' +
 
@@ -1535,6 +2167,96 @@
         if (fileInput.files && fileInput.files[0]) importBackup(fileInput.files[0]);
       });
     }
+
+    bindModuleSettings();
+  }
+
+  function bindModuleSettings() {
+    var view = $('#view');
+    if (!view) return;
+    $$('.module-card', view).forEach(function (card) {
+      var idx = parseInt(card.getAttribute('data-idx'), 10);
+      var m = state.settings.modules[idx];
+      if (!m) return;
+      var rule = $('.module-rule', card);
+      function refreshRule() {
+        if (!rule) return;
+        if (m.type === 'recite') rule.textContent = '浏览，不计分';
+        else if (m.retestEnabled === false) rule.textContent = '不重测';
+        else rule.textContent = '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮';
+      }
+      var check = $('[data-module-field="retestEnabled"]', card);
+      if (check) {
+        check.addEventListener('change', function () {
+          m.retestEnabled = check.checked;
+          $$('input[type="number"]', card).forEach(function (n) { n.disabled = !check.checked; });
+          refreshRule();
+          touch();
+        });
+      }
+      $$('input[type="number"]', card).forEach(function (inp) {
+        var field = inp.getAttribute('data-module-field');
+        var maxV = field === 'retestErrorRate' ? 100 : 999;
+        inp.addEventListener('input', function () {
+          if (inp.value === '') return;
+          m[field] = clampInt(inp.value, 0, maxV, field === 'retestErrorRate' ? 10 : 20);
+          refreshRule();
+          touch();
+        });
+        inp.addEventListener('change', function () {
+          m[field] = clampInt(inp.value, 0, maxV, field === 'retestErrorRate' ? 10 : 20);
+          inp.value = m[field];
+          refreshRule();
+          touch();
+        });
+      });
+    });
+  }
+
+  function moduleAdd(type) {
+    if (!MODULE_TYPES[type]) return;
+    var id = 'm' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36);
+    var m = { id: id, type: type };
+    if (type !== 'recite') { m.retestEnabled = true; m.retestErrorRate = 10; m.retestMax = 20; }
+    state.settings.modules.push(m);
+    touch();
+    viewSettings();
+    toast('已添加「' + MODULE_TYPES[type] + '」模块', 'good');
+  }
+
+  function moduleMove(idx, delta) {
+    var list = state.settings.modules;
+    var to = idx + delta;
+    if (idx < 0 || idx >= list.length || to < 0 || to >= list.length) return;
+    var tmp = list[idx]; list[idx] = list[to]; list[to] = tmp;
+    touch();
+    viewSettings();
+  }
+
+  function moduleDelete(idx) {
+    var list = state.settings.modules;
+    if (idx < 0 || idx >= list.length) return;
+    if (list.length <= 1) { toast('至少要保留一个模块', 'bad'); return; }
+    list.splice(idx, 1);
+    touch();
+    viewSettings();
+    toast('已删除模块', 'good');
+  }
+
+  function moduleReset() {
+    state.settings.modules = defaultModules();
+    touch();
+    viewSettings();
+    toast('已恢复默认流程', 'good');
+  }
+
+  function switchBook(book) {
+    if (!BOOKS[book] || book === activeBookId()) return;
+    state.settings.book = book;
+    App.pendingSearch = '';
+    touch();
+    render();
+    toast('已切换到「' + BOOKS[book].name + '」', 'good');
   }
 
   /* ----------------------------- 学习流程 ----------------------------- */
@@ -1552,53 +2274,132 @@
     touch();
   }
 
-  function addRecord(type, ids, src) {
-    var list = uniqueSorted(ids);
-    if (!list.length) return;
-    state.records.push({
-      date: todayISO(),
-      time: nowTime(),
-      type: type,
-      ids: list,
-      src: src || ''
-    });
-    state.records.sort(cmpAsc);
-    touch();
-  }
-
-  function saveRecited(covered) {
-    if (!covered || !covered.size) return;
-    addRecord('recite', Array.from(covered));
+  function saveRecited(covered, opts) {
+    if (!covered || !covered.size) return null;
+    var rec = addRecord('recite', Array.from(covered), opts || {});
     covered.forEach(function (no) { state.recited.add(no); });
     touch();
+    return rec;
+  }
+
+  async function runModuleSequence(libIds, label, opts) {
+    opts = opts || {};
+    var book = opts.book || activeBookId();
+    var lib = libIds.slice();
+    var modules = state.settings.modules;
+    var completed = [];
+    var passedSets = [];
+    var prevResult = null;
+    var cancelled = false;
+    var total = lib.length;
+
+    for (var mi = 0; mi < modules.length; mi++) {
+      var m = modules[mi];
+      var mode = m.type === 'recite' ? 'recite' : (m.type === 'en2zh' ? 'test' : 'spell');
+      var res = await runTask({
+        ids: lib,
+        mode: mode,
+        title: label + ' · ' + MODULE_TYPES[m.type],
+        subtitle: '第 ' + (mi + 1) + ' / ' + modules.length + ' 部分 · 本轮 ' + total + ' 个' +
+          (m.type !== 'recite' ? ' · ' + moduleRuleShort(m) : ''),
+        step: { i: mi + 1, total: modules.length },
+        autoFinish: m.type !== 'recite',
+        prevResult: prevResult,
+        book: book
+      });
+
+      if (res.cancelled) { cancelled = true; break; }
+
+      if (m.type === 'recite') {
+        completed.push({ module: m, recite: true, correct: total, wrong: 0, retests: 0 });
+        prevResult = { label: MODULE_TYPES.recite, recite: true };
+        continue;
+      }
+
+      var finalWrong = new Set(res.failed);
+      var finalPassed = new Set(res.passed);
+      var retests = 0;
+      var rate = total ? (finalWrong.size / total * 100) : 0;
+
+      if (m.retestEnabled && m.retestMax > 0) {
+        while (finalWrong.size > 0 && rate > m.retestErrorRate && retests < m.retestMax) {
+          retests++;
+          var wrongList = Array.from(finalWrong);
+          var rr = await runTask({
+            ids: wrongList,
+            mode: mode,
+            title: label + ' · ' + MODULE_TYPES[m.type] + ' 重测 ' + retests + '/' + m.retestMax,
+            subtitle: '上一轮错 ' + wrongList.length + ' 个 · 错误率 ' + rate.toFixed(1) + '% > ' + m.retestErrorRate + '%',
+            autoFinish: true,
+            prevResult: null,
+            book: book
+          });
+          if (rr.cancelled) { cancelled = true; break; }
+          rr.passed.forEach(function (no) {
+            finalWrong.delete(no);
+            finalPassed.add(no);
+          });
+          rate = total ? (finalWrong.size / total * 100) : 0;
+        }
+      }
+      if (cancelled) break;
+
+      passedSets.push(finalPassed);
+      completed.push({ module: m, correct: finalPassed.size, wrong: finalWrong.size, retests: retests });
+      prevResult = { label: MODULE_TYPES[m.type], correct: finalPassed.size, wrong: finalWrong.size, retests: retests };
+    }
+
+    var covered = new Set();
+    if (passedSets.length) {
+      lib.forEach(function (no) {
+        var ok = true;
+        for (var s = 0; s < passedSets.length; s++) {
+          if (!passedSets[s].has(no)) { ok = false; break; }
+        }
+        if (ok) covered.add(no);
+      });
+    } else if (!cancelled) {
+      covered = new Set(lib);
+    }
+
+    return { cancelled: cancelled, covered: covered, completed: completed, total: total, passedSets: passedSets };
   }
 
   async function flowLearn() {
+    var book = activeBookId();
+    var unit = book === 'phrases' ? '组' : '词';
     var pool = newPool();
-    if (!pool.length) { toast('没有可新学的词了', 'bad'); return; }
+    if (!pool.length) { toast('没有可现斩现学的' + unit + '了', 'bad'); return; }
 
     var examIds = sample(pool, SCREEN_BATCH);
+    var screenStart = nowParts();
     var screen = await runTask({
       ids: examIds,
       mode: 'screen',
-      title: '新词初筛',
-      subtitle: '从 ' + pool.length + ' 个待学词中抽取 ' + examIds.length + ' 个 · 会的斩掉，不会的进生词本'
+      title: '现斩现学 · 初筛',
+      subtitle: '从 ' + pool.length + ' 个待学' + unit + '中抽取 ' + examIds.length + ' 个 · 会→已斩，不会→生词本',
+      book: book
     });
 
     applyScreen(screen.passed, screen.failed);
+    if (screen.passed.size) {
+      addRecord('slash', Array.from(screen.passed), { book: book, start: screenStart, actions: ['现斩现学·初筛'] });
+    }
 
     if (screen.cancelled || !screen.failed.size) {
-      showLearnResult(screen, null, null);
+      showLearnResult(screen, null, null, book);
       return;
     }
 
     var batch = sample(Array.from(screen.failed), STUDY_BATCH);
-    var cycle = await studyCycle(batch, '新学');
-    saveRecited(cycle.covered);
-    showLearnResult(screen, batch, cycle);
+    var cycleStart = nowParts();
+    var cycle = await runModuleSequence(batch, '现斩现学', { book: book });
+    saveRecited(cycle.covered, { book: book, start: cycleStart });
+    showLearnResult(screen, batch, cycle, book);
   }
 
-  function showLearnResult(screen, batch, cycle) {
+  function showLearnResult(screen, batch, cycle, book) {
+    var unit = book === 'phrases' ? '组' : '词';
     var remain = reciteRemain();
     var note = '';
     var stats;
@@ -1608,30 +2409,31 @@
     if (!cycle) {
       title = screen.cancelled ? '初筛已中断' : '初筛完成';
       desc = screen.cancelled
-        ? '已作答的分类已经保存，未作答的词保持原状。'
-        : '这一批里没有需要当场背的生词。';
+        ? '已作答的分类已经保存，未作答的' + unit + '保持原状。'
+        : '这一批里没有需要当场背的' + unit + '。';
       stats = [
         { label: '斩掉', value: screen.passed.size, cls: 'pass' },
         { label: '进生词本', value: screen.failed.size, cls: 'fail' },
         { label: '生词本待背', value: remain }
       ];
-      note = '已斩累计 ' + fmtNum(state.slashed.size) + ' / ' + fmtNum(TOTAL) + ' 词。生词本 ' +
-        fmtNum(state.unslashed.size) + ' 词，其中本轮待背 ' + remain + ' 词。';
+      note = '已记录「斩」：' + screen.passed.size + ' ' + unit + '。生词本 ' + countActiveSet(state.unslashed) + ' ' + unit +
+        '，其中本轮待背 ' + remain + ' ' + unit + '。没有单独的现斩现学记录。';
     } else {
       title = cycle.cancelled ? '本批中途结束' : '这一批背完了';
-      desc = '初筛 → 当场背 → 六步测试，结算以最后一次测试为准。';
+      desc = '已按你的模块流程走完，通过的词记入「背生词」记录。';
       stats = [
         { label: '斩掉', value: screen.passed.size, cls: 'pass' },
         { label: '进生词本', value: screen.failed.size, cls: 'fail' },
         { label: '本批背过', value: cycle.covered.size }
       ];
-      note = '本批 ' + batch.length + ' 词：背过 ' + cycle.covered.size + '，未过 ' + cycle.last.failed +
-        '，加测 ' + cycle.extra + ' 次。' + (cycle.cancelled ? '中途退出，已通过的测试结果已保存；' : '') +
-        '没过的词不算背过，下次「背生词」还会抽到。生词本待背 ' + remain + ' 词。';
+      note = '本批 ' + batch.length + ' 个：背过 ' + cycle.covered.size + '。流程：' + esc(moduleSummaryText(cycle.completed)) +
+        '。已分别记录「斩」（' + screen.passed.size + '）和「背生词」（' + cycle.covered.size + '）。' +
+        (cycle.cancelled ? '中途退出，已完成模块的通过/重测结果已保存。' : '') +
+        '生词本待背 ' + remain + ' ' + unit + '。';
     }
 
     renderResult({
-      icon: cycle ? 'i-check' : 'i-zap',
+      icon: cycle ? 'i-check' : 'i-spark',
       tone: cycle ? 'green' : '',
       title: title,
       desc: desc,
@@ -1639,69 +2441,80 @@
       note: note,
       actions: [
         { href: '#/recite', label: '去背生词', primary: remain > 0 },
-        { href: '#/learn', label: '再学一批' },
+        { href: '#/learn', label: '再来一批' },
         { href: '#/home', label: '回首页' }
       ]
     });
   }
 
   async function flowReview() {
+    var book = activeBookId();
+    var unit = book === 'phrases' ? '组' : '词';
     var ids = Array.from(arrange().due);
     if (!ids.length) { toast('今天没有到期的复习', 'bad'); return; }
+    var start = nowParts();
 
     var res = await runTask({
       ids: ids,
       mode: 'test',
       title: '复习单词',
-      subtitle: '今天到期的 ' + ids.length + ' 词 · 通过后重新排入复习周期'
+      subtitle: '今天到期的 ' + ids.length + ' 个' + unit + ' · 通过后重新排入复习周期',
+      book: book
     });
 
-    if (res.passed.size) addRecord('learn', Array.from(res.passed));
+    if (res.passed.size) {
+      addRecord('recite', Array.from(res.passed), { book: book, start: start, review: true });
+    }
 
     renderResult({
       icon: res.failed.size ? 'i-rotate' : 'i-check',
       tone: res.failed.size ? '' : 'green',
-      title: res.cancelled ? '复习已中断' : res.failed.size ? '复习完成，还有硬骨头' : '复习全部通过',
-      desc: res.cancelled ? '已作答的通过结果已经记录。' : '通过的词已经重新排队，没过的仍留在待复习池。',
+      title: res.cancelled ? '复习已中断' : (res.failed.size ? '复习完成，还有硬骨头' : '复习全部通过'),
+      desc: res.cancelled ? '已作答的通过结果已经记录。' : '通过的' + unit + '已经重新排队，没过的仍留在待复习池。',
       stats: [
-        { label: '复习词数', value: res.total },
+        { label: '复习' + unit + '数', value: res.total },
         { label: '通过', value: res.passed.size, cls: 'pass' },
         { label: '不会', value: res.failed.size, cls: 'fail' }
       ],
-      note: '复习只更新复习记录，不改变「已斩 / 生词本」身份。没过的词今天仍会出现在待复习里。',
+      note: '复习记录在「背生词」大类下，带「复习」标签；只更新复习排期，不改变「已斩 / 生词本」身份。',
       actions: [
         { href: '#/home', label: '回首页', primary: true },
-        { href: '#/learn', label: '去学新词' },
-        { href: '#/records/learn', label: '看复习记录' }
+        { href: '#/learn', label: '去现斩现学' },
+        { href: '#/records/recite', label: '看背生词记录' }
       ]
     });
   }
 
   async function flowSlash() {
+    var book = activeBookId();
+    var unit = book === 'phrases' ? '组' : '词';
     var ids = newWordPoolForSlash();
-    if (!ids.length) { toast('没有待分类的词了', 'bad'); return; }
+    if (!ids.length) { toast('没有待分类的' + unit + '了', 'bad'); return; }
+    var start = nowParts();
 
     var res = await runTask({
       ids: ids,
       mode: 'screen',
       title: '斩！',
-      subtitle: '批量初筛 ' + ids.length + ' 词 · 只分类，不背'
+      subtitle: '批量初筛 ' + ids.length + ' ' + unit + ' · 只分类，不背',
+      book: book
     });
 
     applyScreen(res.passed, res.failed);
+    if (res.passed.size) addRecord('slash', Array.from(res.passed), { book: book, start: start, actions: ['斩！'] });
 
     renderResult({
       icon: 'i-zap',
       tone: '',
       title: res.cancelled ? '初筛中断' : '斩词完成',
-      desc: res.cancelled ? '已作答的词已按结果保存，未作答的词保持原状。' : '所有抽到的词都分类完了。',
+      desc: res.cancelled ? '已作答的' + unit + '已按结果保存，未作答的保持原状。' : '所有抽到的' + unit + '都分类完了。',
       stats: [
         { label: '作答', value: res.answered },
         { label: '斩掉', value: res.passed.size, cls: 'pass' },
         { label: '进生词本', value: res.failed.size, cls: 'fail' }
       ],
-      note: '累计已斩 ' + fmtNum(state.slashed.size) + ' / ' + fmtNum(TOTAL) + ' 词；生词本 ' +
-        fmtNum(state.unslashed.size) + ' 词，其中待背 ' + reciteRemain() + ' 词。',
+      note: '已记录「斩」：' + res.passed.size + ' ' + unit + '。累计已斩 ' + countActiveSet(state.slashed) + ' / ' + fmtNum(bookTotal()) +
+        ' ' + unit + '；生词本 ' + countActiveSet(state.unslashed) + ' ' + unit + '，其中待背 ' + reciteRemain() + '。',
       actions: [
         { href: '#/recite', label: '去背生词', primary: true },
         { href: '#/slash', label: '再斩一批' },
@@ -1711,27 +2524,30 @@
   }
 
   async function flowRecite() {
-    var pool = Array.from(state.unslashed).filter(function (no) {
-      return !state.recited.has(no) && WORD_MAP.has(no);
-    });
-    if (!pool.length) { toast('本轮生词已全部背完', 'bad'); return; }
+    var book = activeBookId();
+    var unit = book === 'phrases' ? '组' : '词';
+    var pool = activeItems().filter(function (it) {
+      return state.unslashed.has(it.no) && !state.recited.has(it.no);
+    }).map(function (it) { return it.no; });
+    if (!pool.length) { toast('本轮生词已经全部背完', 'bad'); return; }
 
     var batch = sample(pool, STUDY_BATCH);
-    var cycle = await studyCycle(batch, '背生词');
-    saveRecited(cycle.covered);
+    var start = nowParts();
+    var cycle = await runModuleSequence(batch, '背生词', { book: book });
+    saveRecited(cycle.covered, { book: book, start: start });
 
     renderResult({
       icon: cycle.cancelled ? 'i-layers' : 'i-check',
       tone: cycle.cancelled ? '' : 'green',
       title: cycle.cancelled ? '背词中断' : '这一批背完了',
-      desc: cycle.cancelled ? '已通过的测试结果已经保存，没过的仍在待背池。' : '六步走完，结算以最后一次测试为准。',
+      desc: cycle.cancelled ? '已完成模块的结果已保存，没过的仍在待背池。' : '所有模块走完，通过全部模块的词才记入本轮已背。',
       stats: [
         { label: '本批', value: batch.length },
         { label: '背过', value: cycle.covered.size, cls: 'pass' },
-        { label: '未过', value: cycle.last.failed, cls: 'fail' }
+        { label: '待背余量', value: reciteRemain() }
       ],
-      note: '加测 ' + cycle.extra + ' 次。本轮已背 ' + fmtNum(state.recited.size) + ' 词，生词本待背 ' +
-        reciteRemain() + ' 词。没过的词不会写入「本轮已背」，下次还会抽到。',
+      note: '流程：' + esc(moduleSummaryText(cycle.completed)) + '。本轮已背 ' + countActiveSet(state.recited) + ' ' + unit +
+        '；没过的' + unit + '不会写入「本轮已背」，下次还会抽到。',
       actions: [
         { href: '#/recite', label: '再背一批', primary: reciteRemain() > 0 },
         { href: '#/reslash', label: '重斩生词' },
@@ -1741,32 +2557,36 @@
   }
 
   async function flowReslash() {
-    var ids = Array.from(state.unslashed);
+    var book = activeBookId();
+    var unit = book === 'phrases' ? '组' : '词';
+    var ids = activeItems().filter(function (it) { return state.unslashed.has(it.no); }).map(function (it) { return it.no; });
     if (!ids.length) { toast('生词本是空的', 'bad'); return; }
+    var start = nowParts();
 
     var res = await runTask({
       ids: ids,
       mode: 'screen',
       title: '重斩生词',
-      subtitle: '生词本 ' + ids.length + ' 词 · 会的毕业，不会的留级'
+      subtitle: '生词本 ' + ids.length + ' ' + unit + ' · 会的毕业，答错的保持原状',
+      book: book
     });
 
-    applyScreen(res.passed, res.failed);
-    res.failed.forEach(function (no) { state.recited.add(no); });
-    touch();
+    /* 只处理答“会”的词：移出生词本并加入已斩；答错和未答的词完全不动 */
+    applyScreen(res.passed, new Set());
+    if (res.passed.size) addRecord('slash', Array.from(res.passed), { book: book, start: start, actions: ['重斩'] });
 
     renderResult({
       icon: 'i-refresh',
       tone: '',
       title: res.cancelled ? '重斩中断' : '重斩完成',
-      desc: '已作答的词已经重新归类，未作答的词保持原状。',
+      desc: '只有答「会」的' + unit + '毕业；答「不会」的' + unit + '没有做任何操作。',
       stats: [
         { label: '作答', value: res.answered },
         { label: '毕业', value: res.passed.size, cls: 'pass' },
-        { label: '留级', value: res.failed.size, cls: 'fail' }
+        { label: '答错 · 不变', value: res.failed.size, cls: 'fail' }
       ],
-      note: '生词本还剩 ' + fmtNum(state.unslashed.size) + ' 词，其中待背 ' + reciteRemain() +
-        ' 词。留级的词已计入本轮已背，避免马上又被抽到。',
+      note: '答错的' + unit + '没有被加入本轮已背，也没有被移出生词本；仍留在生词本里。生词本还剩 ' + countActiveSet(state.unslashed) +
+        ' ' + unit + '，本轮待背 ' + reciteRemain() + '。',
       actions: [
         { href: '#/recite', label: '去背生词', primary: true },
         { href: '#/reslash', label: '再斩一次' },
@@ -1776,134 +2596,206 @@
   }
 
   async function flowResetRecite() {
-    if (!state.recited.size) { toast('当前没有背词进度', 'bad'); return; }
+    var active = countActiveSet(state.recited);
+    if (!active) { toast('当前词书没有背词进度', 'bad'); return; }
     var ok = await confirmDialog({
       title: '重置背词进度？',
-      body: '将把 ' + state.recited.size + ' 个已背生词放回待背池，生词本里的 ' +
-        state.unslashed.size + ' 个词会重新可背。只影响「背生词」，其它数据不变。',
+      body: '将把当前词书「' + bookName(activeBookId()) + '」里 ' + active + ' 个已背生词放回待背池，只影响当前词书，其他词书不变。',
       confirmText: '重置',
       danger: true
     });
     if (!ok) return;
-    state.recited.clear();
+    activeItems().forEach(function (it) { state.recited.delete(it.no); });
     touch();
     toast('背词进度已重置', 'good');
     render();
   }
 
-  async function flowRetest(type, date) {
-    var ids = new Set();
-    state.records.forEach(function (r) {
-      if (r.type === type && r.date === date) r.ids.forEach(function (no) { ids.add(no); });
-    });
-    var list = Array.from(ids).filter(isNum);
-    if (!list.length) { toast('这一天没有可复习的词', 'bad'); return; }
+  async function flowRetestRecords(records, label, backHref) {
+    var recs = (records || []).filter(Boolean);
+    if (!recs.length) { toast('没有可重测的记录', 'bad'); return; }
+    var ids = {};
+    recs.forEach(function (r) { r.ids.forEach(function (no) { ids[no] = 1; }); });
+    var list = Object.keys(ids).map(Number).filter(isNum);
+    if (!list.length) { toast('这些记录里没有可重测的词', 'bad'); return; }
+
+    var book = recs[0].book || activeBookId();
+    var unit = book === 'phrases' ? '组' : '词';
+    var start = nowParts();
+    var sourceIds = recs.map(function (r) { return r.id; });
 
     var res = await runTask({
       ids: list,
       mode: 'test',
-      title: '全部复习',
-      subtitle: TYPE_NAME[type] + ' · ' + fmtDateCN(date) + ' · ' + list.length + ' 词'
+      title: label,
+      subtitle: '来源 ' + recs.length + ' 条记录 · ' + list.length + ' ' + unit + ' · 结果记入重测通过 / 重测不会',
+      book: book
     });
 
-    var src = date + ' ' + nowTime();
-    if (res.passed.size) addRecord('retest_pass', Array.from(res.passed), src);
-    if (res.failed.size) addRecord('retest_fail', Array.from(res.failed), src);
+    if (res.passed.size) addRecord('retest_pass', Array.from(res.passed), { book: book, start: start, sourceIds: sourceIds });
+    if (res.failed.size) addRecord('retest_fail', Array.from(res.failed), { book: book, start: start, sourceIds: sourceIds });
 
     renderResult({
       icon: 'i-rotate',
       tone: '',
-      title: '重测完成',
-      desc: '结果已分别记入「重测通过」和「重测不会」。',
+      title: res.cancelled ? '重测已中断' : '重测完成',
+      desc: '结果已分别记入「重测通过」和「重测不会」，并记录来源记录编号。',
       stats: [
-        { label: '测试词数', value: res.total },
+        { label: '测试' + unit + '数', value: res.total },
         { label: '通过', value: res.passed.size, cls: 'pass' },
         { label: '不会', value: res.failed.size, cls: 'fail' }
       ],
-      note: '单词身份和复习排期没有改变。可以点进「重测不会」继续专攻这一天的顽固词。',
+      note: '来源记录：' + esc(sourceIds.join('、')) + '。单词身份和复习排期没有改变。',
       actions: [
-        { href: '#/records/' + type + '/' + encodeURIComponent(date), label: '返回当天明细', primary: true },
+        { href: backHref || '#/records', label: '返回来源', primary: true },
         { href: '#/records/retest_fail', label: '看重测不会' },
         { href: '#/home', label: '回首页' }
       ]
     });
   }
 
-  async function studyCycle(ids, label) {
-    var lib = ids.slice();
-    var steps = [
-      { mode: 'recite', label: '背诵' },
-      { mode: 'recite', label: '背诵' },
-      { mode: 'test', label: '测试' },
-      { mode: 'recite', label: '背诵' },
-      { mode: 'test', label: '测试' },
-      { mode: 'test', label: '测试' }
-    ];
+  async function flowPhraseTest(no, mode) {
+    var item = ITEM_MAP.get(no);
+    if (!item || !isGroupItem(item)) return;
+    var label = mode === 'spell' ? '中译英拼写' : (mode === 'test' ? '英译中' : '背诵');
+    var start = nowParts();
+    var res = await runTask({
+      ids: [no],
+      mode: mode,
+      title: '词组专练 · ' + label,
+      subtitle: item.title + ' · ' + item.phrases.length + ' 个词组（组内已打乱）',
+      autoFinish: mode !== 'recite',
+      book: 'phrases'
+    });
+    if (mode === 'recite' || res.cancelled && res.answered === 0) { render(); return; }
 
-    var failed = new Set(lib);
-    var covered = new Set();
-    var last = { passed: 0, failed: lib.length };
-    var i;
+    applyScreen(res.passed, res.failed);
+    if (res.passed.size) addRecord('slash', Array.from(res.passed), { book: 'phrases', start: start, actions: ['词组专练'] });
+    if (res.passed.size) toast('整组已加入已斩', 'good');
+    else if (res.failed.size) toast('整组已加入生词本', 'bad');
+    render();
+  }
 
-    for (i = 0; i < steps.length; i++) {
-      var res = await runTask({
-        ids: lib,
-        mode: steps[i].mode,
-        title: label + ' · ' + steps[i].label,
-        subtitle: '第 ' + (i + 1) + ' / ' + steps.length + ' 步 · 本轮 ' + lib.length + ' 词',
-        step: { i: i + 1, total: steps.length }
-      });
+  function manageWord(no, op) {
+    var it = ITEM_MAP.get(no);
+    if (!it) return;
+    var inBook = state.unslashed.has(no);
+    var inSlash = state.slashed.has(no);
+    var inRec = state.recited.has(no);
+    var changed = false;
+    var label = '';
+    var recType = 'recite';
 
-      if (res.cancelled) {
-        return { cancelled: true, covered: covered, last: last, extra: 0, total: lib.length, failIds: Array.from(failed) };
+    if (op === 'to-book') {
+      if (!inBook) {
+        state.unslashed.add(no);
+        state.slashed.delete(no);
+        changed = true; label = '移入生词本'; recType = 'recite';
       }
-      if (steps[i].mode === 'test') {
-        failed = new Set(res.failed);
-        covered = new Set(res.passed);
-        last = { passed: res.passed.size, failed: res.failed.size };
+    } else if (op === 'out-book') {
+      if (inBook) {
+        state.unslashed.delete(no);
+        state.recited.delete(no);
+        changed = true; label = '移出生词本'; recType = 'recite';
+      }
+    } else if (op === 'slash') {
+      if (!inSlash) {
+        state.slashed.add(no);
+        state.unslashed.delete(no);
+        state.recited.delete(no);
+        changed = true; label = '斩'; recType = 'slash';
+      }
+    } else if (op === 'unslash') {
+      if (inSlash) {
+        state.slashed.delete(no);
+        changed = true; label = '取消斩'; recType = 'slash';
+      }
+    } else if (op === 'recited') {
+      if (!inRec || !inBook) {
+        state.recited.add(no);
+        if (!state.unslashed.has(no)) {
+          state.unslashed.add(no);
+          state.slashed.delete(no);
+        }
+        changed = true; label = '标记为已背'; recType = 'recite';
+      }
+    } else if (op === 'unrecited') {
+      if (inRec || !inBook) {
+        state.recited.delete(no);
+        if (!state.unslashed.has(no)) {
+          state.unslashed.add(no);
+          state.slashed.delete(no);
+        }
+        changed = true; label = '标记为未背'; recType = 'recite';
       }
     }
 
-    var allow = Math.floor(lib.length * FAIL_PERCENT / 100);
-    var extra = 0;
-    while (failed.size > allow && extra < MAX_EXTRA) {
-      extra++;
-      var er = await runTask({
-        ids: lib,
-        mode: 'test',
-        title: label + ' · 加测 ' + extra,
-        subtitle: '上一轮 ' + failed.size + ' 词没过 · 全批重测 · 允许 ' + allow + ' 词'
-      });
-      if (er.cancelled) {
-        return { cancelled: true, covered: covered, last: last, extra: extra, total: lib.length, failIds: Array.from(failed) };
-      }
-      failed = new Set(er.failed);
-      covered = new Set(er.passed);
-      last = { passed: er.passed.size, failed: er.failed.size };
-    }
+    if (!changed) return;
+    recordManaged(recType, [no], label);
+    touch();
+    toast(label + '：' + (isGroupItem(it) ? it.title : it.w), 'good');
 
-    covered = new Set(lib.filter(function (no) { return !failed.has(no); }));
-
-    return {
-      cancelled: false,
-      covered: covered,
-      last: last,
-      extra: extra,
-      total: lib.length,
-      failIds: Array.from(failed)
-    };
+    var searchInput = document.getElementById('word-search');
+    if (searchInput) App.pendingSearch = searchInput.value;
+    var y = window.scrollY;
+    render();
+    window.scrollTo(0, y);
   }
 
   /* ----------------------------- 任务引擎 ----------------------------- */
 
+  function currentItem() {
+    var t = App.task;
+    if (!t) return null;
+    return ITEM_MAP.get(t.ids[t.idx]) || null;
+  }
+
+  function orderedPhrases(t, item) {
+    if (!item) return [];
+    if (!isGroupItem(item)) return [item];
+    var arr = item.phrases || [];
+    var ord = (t && t.orders) ? t.orders[item.no] : null;
+    if (!ord || ord.length !== arr.length) return arr.slice();
+    return ord.map(function (k) { return arr[k]; });
+  }
+
+  function showAllOrdered(t, item) {
+    var arr = orderedPhrases(t, item);
+    return arr;
+  }
+
+  function speakCurrent() {
+    var t = App.task;
+    if (!t || t.mode === 'spell' || !state.settings.autoSpeak) return;
+    if (t.spokenIdx === t.idx) return;
+    var it = currentItem();
+    if (!it) return;
+    t.spokenIdx = t.idx;
+    if (isGroupItem(it)) return;
+    speak(it.w);
+  }
+
   function runTask(opts) {
     return new Promise(function (resolve) {
+      var ids = shuffle(opts.ids);
+      var orders = {};
+      ids.forEach(function (no) {
+        var it = ITEM_MAP.get(no);
+        if (isGroupItem(it)) {
+          var arr = [];
+          for (var k = 0; k < it.phrases.length; k++) arr.push(k);
+          orders[no] = shuffle(arr);
+        }
+      });
       var task = {
-        ids: shuffle(opts.ids),
+        ids: ids,
         mode: opts.mode,
         title: opts.title || '',
         subtitle: opts.subtitle || '',
         step: opts.step || null,
+        autoFinish: !!opts.autoFinish,
+        prevResult: opts.prevResult || null,
+        orders: orders,
         pageSize: 20,
         idx: 0,
         scrollTop: 0,
@@ -1917,31 +2809,13 @@
         warnedAll: false,
         resolve: resolve
       };
-
       App.task = task;
       App.lockHash = location.hash || '#/home';
       clearToasts();
       document.body.classList.add('task-open');
-
       paintTask();
       speakCurrent();
     });
-  }
-
-  function currentWord() {
-    var t = App.task;
-    if (!t) return null;
-    return WORD_MAP.get(t.ids[t.idx]) || null;
-  }
-
-  function speakCurrent() {
-    var t = App.task;
-    if (!t || !state.settings.autoSpeak) return;
-    if (t.spokenIdx === t.idx) return;
-    var w = currentWord();
-    if (!w) return;
-    t.spokenIdx = t.idx;
-    speak(w.w);
   }
 
   function taskPageInfo(t) {
@@ -1951,73 +2825,118 @@
     return { size: size, page: page, pages: pages, start: page * size, end: Math.min(t.ids.length, page * size + size) };
   }
 
-  function taskRowHtml(t, no, i, isRecite) {
-    var w = WORD_MAP.get(no) || { w: '', p: '', e: '', imp: false };
+  function taskRowHtml(t, no, i) {
+    var item = ITEM_MAP.get(no) || { no: no, w: '', p: '', e: '', type: 'word' };
     var a = t.answers.get(no);
     var active = i === t.idx;
-    var shown = isRecite || !!a || t.revealed.has(no);
+    var isRecite = t.mode === 'recite';
+    var isSpell = t.mode === 'spell';
+    var showMeaning = isRecite || isSpell || !!a || t.revealed.has(no);
+    var showEnglish = isRecite || !isSpell || !!a || t.revealed.has(no);
     var cls = 'wl-row' + (active ? ' is-active' : '') + (a === 1 ? ' is-pass' : a === 2 ? ' is-fail' : '');
+
     var status = isRecite
       ? (active ? '<span class="wl-status now">在读</span>' : '<span class="wl-status"></span>')
       : a === 1
-        ? '<span class="wl-status pass">会</span>'
+        ? '<span class="wl-status pass">' + (isSpell ? '对' : '会') + '</span>'
         : a === 2
-          ? '<span class="wl-status fail">不会</span>'
+          ? '<span class="wl-status fail">' + (isSpell ? '错' : '不会') + '</span>'
           : active
             ? '<span class="wl-status now">当前</span>'
             : '<span class="wl-status none">未答</span>';
 
+    var mainHtml;
+    if (isGroupItem(item)) {
+      var phrases = orderedPhrases(t, item);
+      var parts = phrases.map(function (ph, k) {
+        var num = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨'][k] || ((k + 1) + '.');
+        if (isSpell) {
+          return '<div class="wl-phrase"><span class="wp-no">' + num + '</span>' +
+            '<span class="wp-zh">' + esc(ph.e) + '</span>' +
+            (showEnglish ? '<span class="wp-arrow">→</span><span class="wp-en">' + esc(ph.w) + '</span>' : '') +
+            '</div>';
+        }
+        if (isRecite) {
+          return '<div class="wl-phrase"><span class="wp-no">' + num + '</span><span class="wp-en">' + esc(ph.w) + '</span>' +
+            (ph.p ? '<span class="wp-phon">' + esc(ph.p) + '</span>' : '') +
+            '<span class="wp-zh">' + esc(ph.e) + '</span></div>';
+        }
+        return '<div class="wl-phrase"><span class="wp-no">' + num + '</span><span class="wp-en">' + esc(ph.w) + '</span>' +
+          (ph.p ? '<span class="wp-phon">' + esc(ph.p) + '</span>' : '') +
+          (showMeaning ? '<span class="wp-zh">' + esc(ph.e) + '</span>' : '') + '</div>';
+      }).join('');
+      mainHtml = '<div class="wl-line"><span class="wl-word wl-group-title">' + esc(item.title) + '</span><span class="wl-imp">词组</span></div>' +
+        '<div class="wl-phrases">' + parts + (showMeaning ? '' : '<div class="wl-group-hint">释义已隐藏</div>') + '</div>';
+    } else {
+      mainHtml = '<div class="wl-line">' +
+          '<span class="wl-word' + (showEnglish ? '' : ' is-masked') + '">' + (showEnglish ? esc(item.w) : '· · ·') + '</span>' +
+          (showEnglish && item.p ? '<span class="wl-phon">' + esc(item.p) + '</span>' : '') +
+          (item.imp ? '<span class="wl-imp">重点</span>' : '') +
+        '</div>' +
+        '<div class="wl-meaning' + (showMeaning ? '' : ' is-blank') + '">' +
+          (showMeaning ? esc(item.e || '（无释义）') : '释义已隐藏') +
+        '</div>';
+    }
+
     return '<div class="' + cls + '" data-task="select" data-idx="' + i + '" role="button" tabindex="-1" aria-current="' + (active ? 'true' : 'false') + '">' +
       '<span class="wl-no">' + pad2(i + 1) + '</span>' +
-      '<div class="wl-main">' +
-        '<div class="wl-line">' +
-          '<span class="wl-word">' + esc(w.w) + '</span>' +
-          (w.p ? '<span class="wl-phon">' + esc(w.p) + '</span>' : '') +
-          (w.imp ? '<span class="wl-imp">重点</span>' : '') +
-        '</div>' +
-        '<div class="wl-meaning' + (shown ? '' : ' is-blank') + '">' +
-          (shown ? esc(w.e || '（无释义）') : '释义已隐藏') +
-        '</div>' +
-      '</div>' +
+      '<div class="wl-main">' + mainHtml + '</div>' +
       status +
     '</div>';
   }
 
-  function taskBarInner(t, isRecite) {
-    var w = currentWord() || { no: 0, w: '', p: '', e: '' };
-    var a = t.answers.get(w.no);
-    var shown = isRecite || !!a || t.revealed.has(w.no);
+  function taskBarInner(t) {
+    var item = currentItem() || { no: 0, w: '', p: '', e: '', type: 'word' };
+    var a = t.answers.get(item.no);
+    var isRecite = t.mode === 'recite';
+    var isSpell = t.mode === 'spell';
+    var isGroup = isGroupItem(item);
     var actions = '';
+    var currentHtml = '';
 
-    if (isRecite) {
-      actions =
-        '<button type="button" class="btn btn-ghost btn-sm" data-task="speak">' +
-          '<svg class="ic"><use href="#i-sound"></use></svg>朗读</button>' +
-        '<button type="button" class="btn btn-primary" data-task="finish">完成背诵</button>';
-    } else {
+    if (isSpell) {
       if (!a) {
-        actions += '<button type="button" class="btn btn-ghost btn-sm" data-task="reveal">' +
-          (shown ? '隐藏释义' : '显示释义') + '</button>';
+        var phrases = orderedPhrases(t, item);
+        var inputs = phrases.map(function (ph, k) {
+          return '<input class="spell-input" data-spell="' + k + '" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="' +
+            (phrases.length > 1 ? ('英文 ' + (k + 1)) : '输入英文拼写') + '">';
+        }).join('');
+        actions = '<div class="spell-box"><div class="spell-inputs">' + inputs + '</div>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-task="spell-submit">提交 <span class="kbd">Enter</span></button></div>';
+      } else {
+        actions = '<div class="spell-result ' + (a === 1 ? 'ok' : 'bad') + '">' + (a === 1 ? '拼写正确' : '拼写有误') + '</div>';
       }
-      actions +=
-        '<button type="button" class="btn btn-pass btn-sm" data-task="grade" data-value="1">' +
-          '<svg class="ic"><use href="#i-check"></use></svg>会 <span class="kbd">Y</span></button>' +
-        '<button type="button" class="btn btn-fail btn-sm" data-task="grade" data-value="2">' +
-          '<svg class="ic"><use href="#i-x"></use></svg>不会 <span class="kbd">N</span></button>';
+      currentHtml = '<div class="task-bar-current"><span class="bar-label">拼写</span>' +
+        '<strong class="bar-cn">' + (isGroup ? '看释义拼写 ' + orderedPhrases(t, item).length + ' 个词组' : esc(item.e || '')) + '</strong>' +
+        (a === 1 ? '<span class="bar-flag pass">已答 · 对</span>' : a === 2 ? '<span class="bar-flag fail">已答 · 错</span>' : '') +
+        '</div>';
+    } else {
+      if (isRecite) {
+        actions = '<button type="button" class="btn btn-ghost btn-sm" data-task="speak">' +
+            '<svg class="ic"><use href="#i-sound"></use></svg>朗读</button>' +
+          '<button type="button" class="btn btn-primary" data-task="finish">完成背诵</button>';
+      } else {
+        if (!a) {
+          actions += '<button type="button" class="btn btn-ghost btn-sm" data-task="reveal">' +
+            (t.revealed.has(item.no) ? '隐藏释义' : '显示释义') + '</button>';
+        }
+        actions +=
+          '<button type="button" class="btn btn-pass btn-sm" data-task="grade" data-value="1">' +
+            '<svg class="ic"><use href="#i-check"></use></svg>会 <span class="kbd">Y</span></button>' +
+          '<button type="button" class="btn btn-fail btn-sm" data-task="grade" data-value="2">' +
+            '<svg class="ic"><use href="#i-x"></use></svg>不会 <span class="kbd">N</span></button>';
+      }
+      currentHtml = '<div class="task-bar-current">' +
+        '<span class="bar-label">当前</span>' +
+        '<strong title="' + esc(item.w) + '">' + esc(item.w) + '</strong>' +
+        (!isGroup && item.p ? '<span class="bar-phon">' + esc(item.p) + '</span>' : '') +
+        (!isRecite ? '<button type="button" class="bar-speak" data-task="speak" aria-label="朗读" title="朗读">' +
+          '<svg class="ic"><use href="#i-sound"></use></svg></button>' : '') +
+        (a === 1 ? '<span class="bar-flag pass">已答 · 会</span>' : a === 2 ? '<span class="bar-flag fail">已答 · 不会</span>' : '') +
+        '</div>';
     }
 
-    return '<div class="task-bar-current">' +
-        '<span class="bar-label">当前</span>' +
-        '<strong title="' + esc(w.w) + '">' + esc(w.w) + '</strong>' +
-        (w.p ? '<span class="bar-phon">' + esc(w.p) + '</span>' : '') +
-        (!isRecite
-          ? '<button type="button" class="bar-speak" data-task="speak" aria-label="朗读单词" title="朗读">' +
-              '<svg class="ic"><use href="#i-sound"></use></svg></button>'
-          : '') +
-        (a === 1 ? '<span class="bar-flag pass">已答 · 会</span>' : '') +
-        (a === 2 ? '<span class="bar-flag fail">已答 · 不会</span>' : '') +
-      '</div>' +
-      '<div class="task-bar-actions">' + actions + '</div>';
+    return currentHtml + '<div class="task-bar-actions">' + actions + '</div>';
   }
 
   function pagerHtml(info, isRecite, allDone) {
@@ -2031,36 +2950,56 @@
       '<button type="button" class="btn ' + (allDone && !isRecite ? 'btn-primary' : 'btn-ghost') + ' btn-sm" data-task="finish">完成</button>';
   }
 
-  function taskShellHtml(t, isRecite) {
+  function taskPrevHtml(t) {
+    if (!t.prevResult) return '';
+    var p = t.prevResult;
+    if (p.recite) {
+      return '<div class="task-prev"><span class="prev-label">上一部分</span><span class="prev-recite">' + esc(p.label) + ' 完成</span></div>';
+    }
+    return '<div class="task-prev"><span class="prev-label">上一部分</span>' +
+      '<span class="prev-ok">对 ' + p.correct + '</span>' +
+      '<span class="prev-bad">错 ' + p.wrong + '</span>' +
+      (p.retests > 0 ? '<span class="prev-extra">重测 ' + p.retests + ' 轮</span>' : '') +
+      '</div>';
+  }
+
+  function taskShellHtml(t) {
+    var isRecite = t.mode === 'recite';
+    var isSpell = t.mode === 'spell';
     var rail = '';
-    if (t.step) {
+    if (t.step && t.step.total <= 12) {
       rail = '<div class="task-stepbar" aria-hidden="true">';
       for (var k = 1; k <= t.step.total; k++) {
         rail += '<i class="' + (k < t.step.i ? 'done' : k === t.step.i ? 'now' : '') + '"></i>';
       }
       rail += '</div>';
     }
-
-    var foot = isRecite
-      ? '<span><span class="kbd">↑</span> <span class="kbd">↓</span> 选词</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻页</span><span><span class="kbd">Enter</span> 完成</span><span><span class="kbd">Esc</span> 退出</span>'
-      : '<span><span class="kbd">↑</span> <span class="kbd">↓</span> 选词</span><span><span class="kbd">Y</span> 会</span><span><span class="kbd">N</span> 不会</span><span><span class="kbd">空格</span> 释义</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻页</span><span><span class="kbd">Esc</span> 退出</span>';
+    var foot;
+    if (isSpell) {
+      foot = '<span><span class="kbd">Enter</span> 提交拼写</span><span><span class="kbd">↑</span> <span class="kbd">↓</span> 选词</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻页</span><span><span class="kbd">Esc</span> 退出</span>';
+    } else if (isRecite) {
+      foot = '<span><span class="kbd">↑</span> <span class="kbd">↓</span> 选词</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻页</span><span><span class="kbd">Enter</span> 完成</span><span><span class="kbd">Esc</span> 退出</span>';
+    } else {
+      foot = '<span><span class="kbd">↑</span> <span class="kbd">↓</span> 选词</span><span><span class="kbd">Y</span> 会</span><span><span class="kbd">N</span> 不会</span><span><span class="kbd">空格</span> 释义</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻页</span><span><span class="kbd">Esc</span> 退出</span>';
+    }
 
     return '<div class="task-layer" role="dialog" aria-modal="true" aria-label="' + esc(t.title) + '">' +
-      '<div class="task-top">' +
-        '<button type="button" class="icon-btn" data-task="exit" aria-label="退出本轮">' +
-          '<svg class="ic"><use href="#i-x"></use></svg></button>' +
-        '<div class="task-title">' + esc(t.title) + '<span class="sub">' + esc(t.subtitle) + '</span></div>' +
-        rail +
-        '<button type="button" class="icon-btn" data-task="list" aria-label="打开词表">' +
-          '<svg class="ic"><use href="#i-list"></use></svg></button>' +
+        taskPrevHtml(t) +
+        '<div class="task-top">' +
+          '<button type="button" class="icon-btn" data-task="exit" aria-label="退出本轮">' +
+            '<svg class="ic"><use href="#i-x"></use></svg></button>' +
+          '<div class="task-title">' + esc(t.title) + '<span class="sub">' + esc(t.subtitle) + '</span></div>' +
+          rail +
+          '<button type="button" class="icon-btn" data-task="list" aria-label="打开词表">' +
+            '<svg class="ic"><use href="#i-list"></use></svg></button>' +
+        '</div>' +
+        '<div class="task-progress"><i style="width:0%"></i></div>' +
+        '<div class="task-meta"><span class="task-meta-left"></span><span class="task-meta-right"></span></div>' +
+        '<div class="task-scroll"><div class="word-list"></div></div>' +
+        '<div class="task-bar"></div>' +
+        '<div class="task-foot">' + foot + '</div>' +
       '</div>' +
-      '<div class="task-progress"><i style="width:0%"></i></div>' +
-      '<div class="task-meta"><span class="task-meta-left"></span><span class="task-meta-right"></span></div>' +
-      '<div class="task-scroll"><div class="word-list"></div></div>' +
-      '<div class="task-bar"></div>' +
-      '<div class="task-foot">' + foot + '</div>' +
-    '</div>' +
-    '<div class="task-sheet-slot"></div>';
+      '<div class="task-sheet-slot"></div>';
   }
 
   function paintTask() {
@@ -2069,6 +3008,7 @@
 
     var total = t.ids.length;
     var isRecite = t.mode === 'recite';
+    var isSpell = t.mode === 'spell';
     var info = taskPageInfo(t);
     var allDone = t.answers.size === total;
     var layer = document.getElementById('task-layer');
@@ -2077,18 +3017,18 @@
       if (layer) layer.remove();
       layer = document.createElement('div');
       layer.id = 'task-layer';
-      layer.innerHTML = taskShellHtml(t, isRecite);
+      layer.innerHTML = taskShellHtml(t);
       document.body.appendChild(layer);
     }
 
     var scrollEl = layer.querySelector('.task-scroll');
-    var keepScroll = scrollEl ? scrollEl.scrollTop : (t.scrollTop || 0);
+    var keepScroll = scrollEl ? scrollEl.scrollTop : 0;
 
     var rows = '';
     for (var i = info.start; i < info.end; i++) {
       var no = t.ids[i];
       if (isRecite) t.seen.add(no);
-      rows += taskRowHtml(t, no, i, isRecite);
+      rows += taskRowHtml(t, no, i);
     }
 
     var list = layer.querySelector('.word-list');
@@ -2104,13 +3044,13 @@
     if (metaLeft) {
       metaLeft.textContent = (isRecite ? '已看 ' : '已答 ') +
         (isRecite ? t.seen.size : t.answers.size) + ' / ' + total + ' 词' +
-        (t.step ? ' · 第 ' + t.step.i + '/' + t.step.total + ' 步' : '');
+        (t.step ? ' · 第 ' + t.step.i + '/' + t.step.total + ' 部分' : '');
     }
     var metaRight = layer.querySelector('.task-meta-right');
     if (metaRight) metaRight.innerHTML = pagerHtml(info, isRecite, allDone);
 
     var barEl = layer.querySelector('.task-bar');
-    if (barEl) barEl.innerHTML = taskBarInner(t, isRecite);
+    if (barEl) barEl.innerHTML = taskBarInner(t);
 
     var sheetSlot = layer.querySelector('.task-sheet-slot');
     if (sheetSlot) sheetSlot.innerHTML = t.listOpen ? sheetHtml(t) : '';
@@ -2127,16 +3067,25 @@
       t.scrollTop = scrollEl.scrollTop;
     }
 
+    if (isSpell) {
+      var cur = currentItem();
+      if (cur && !t.answers.has(cur.no)) {
+        var inp = layer.querySelector('.spell-input');
+        if (inp) setTimeout(function () { try { inp.focus(); } catch (e) { /* noop */ } }, 0);
+      }
+    }
+
     speakCurrent();
   }
 
   function sheetHtml(t) {
+    var isSpell = t.mode === 'spell';
     var cells = t.ids.map(function (no, i) {
       var a = t.answers.get(no);
       var cls = a === 1 ? 'pass' : a === 2 ? 'fail' : (i === t.idx ? 'now' : '');
-      var w = WORD_MAP.get(no);
+      var it = ITEM_MAP.get(no);
       return '<button type="button" class="sheet-cell ' + cls + '" data-task="jump" data-idx="' + i + '" aria-label="第 ' +
-        (i + 1) + ' 个词' + (w ? '：' + esc(w.w) : '') + '">' + (i + 1) + '</button>';
+        (i + 1) + ' 个词' + (it ? '：' + esc(it.w) : '') + '">' + (i + 1) + '</button>';
     }).join('');
 
     return '<div class="sheet-backdrop">' +
@@ -2149,8 +3098,8 @@
         '<div class="sheet-body">' +
           '<div class="sheet-grid">' + cells + '</div>' +
           '<div class="sheet-legend">' +
-            '<span><i style="background:rgba(90,196,140,.6)"></i>会</span>' +
-            '<span><i style="background:rgba(226,112,126,.6)"></i>不会</span>' +
+            '<span><i style="background:rgba(90,196,140,.6)"></i>' + (isSpell ? '对' : '会') + '</span>' +
+            '<span><i style="background:rgba(226,112,126,.6)"></i>' + (isSpell ? '错' : '不会') + '</span>' +
             '<span><i style="background:#f0b45c"></i>当前</span>' +
             '<span><i style="background:rgba(255,255,255,.14)"></i>未作答</span>' +
           '</div>' +
@@ -2174,7 +3123,6 @@
     var info = taskPageInfo(t);
     var page = Math.min(info.pages - 1, Math.max(0, info.page + delta));
     if (page === info.page) return;
-
     var start = page * info.size;
     var end = Math.min(t.ids.length, start + info.size);
     var target = start;
@@ -2211,7 +3159,7 @@
 
   function revealTask() {
     var t = App.task;
-    if (!t) return;
+    if (!t || t.mode === 'spell') return;
     var no = t.ids[t.idx];
     if (t.answers.has(no)) return;
     if (t.revealed.has(no)) t.revealed.delete(no);
@@ -2239,12 +3187,13 @@
     t.lock = true;
     paintTask();
 
-    /* 在用户手势内预读下一个词：老旧浏览器 / iOS 对自动朗读限制更严 */
     var nextIdx = nextUnansweredInPage(t, t.idx);
-    if (nextIdx !== -1 && state.settings.autoSpeak) {
-      t.spokenIdx = nextIdx;
-      var nw = WORD_MAP.get(t.ids[nextIdx]);
-      if (nw) speak(nw.w);
+    if (nextIdx !== -1 && state.settings.autoSpeak && t.mode !== 'spell') {
+      var nw = ITEM_MAP.get(t.ids[nextIdx]);
+      if (nw && !isGroupItem(nw)) {
+        t.spokenIdx = nextIdx;
+        speak(nw.w);
+      }
     }
 
     clearTimeout(t.timer);
@@ -2254,6 +3203,10 @@
       if (next !== -1) t.idx = next;
       paintTask();
 
+      if (t.autoFinish && t.answers.size === t.ids.length) {
+        endTask(false);
+        return;
+      }
       if (t.answers.size === t.ids.length && !t.warnedAll) {
         t.warnedAll = true;
         toast('全部作答完毕，点「完成」结束', 'good');
@@ -2261,6 +3214,68 @@
         toast('本页已答完，点「下一页」继续', 'good');
       }
     }, 190);
+  }
+
+  var spellCache = {};
+
+  function spellNormalize(s) {
+    return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  function spellAnswers(word) {
+    var key = String(word || '');
+    if (spellCache[key]) return spellCache[key];
+    var set = {};
+    function add(x) {
+      var n = spellNormalize(x);
+      if (n) set[n] = 1;
+    }
+    var raw = key;
+    add(raw);
+    add(raw.replace(/\([^)]*\)/g, ''));
+    var base = raw.split('(')[0];
+    add(base);
+    base.split('/').forEach(add);
+    var re = /\(([^)]*)\)/g;
+    var m;
+    while ((m = re.exec(raw))) {
+      var inner = m[1].replace(/^pl\.?\s*/i, '');
+      inner.split(/[\/,]/).forEach(function (part) {
+        add(part);
+        add(part.replace(/\s+/g, ''));
+      });
+    }
+    spellCache[key] = set;
+    return set;
+  }
+
+  function spellMatches(input, word) {
+    var n = spellNormalize(input);
+    if (!n) return false;
+    return !!spellAnswers(word)[n];
+  }
+
+  function submitSpell() {
+    var t = App.task;
+    if (!t || t.mode !== 'spell' || t.lock) return;
+    var item = currentItem();
+    if (!item) return;
+    var inputs = $$('#task-layer .spell-input');
+    if (!inputs.length) return;
+    var phrases = isGroupItem(item) ? orderedPhrases(t, item) : [item];
+    var any = false;
+    var ok = true;
+    for (var k = 0; k < phrases.length; k++) {
+      var v = inputs[k] ? inputs[k].value : '';
+      if (String(v).trim()) any = true;
+      if (!spellMatches(v, phrases[k].w)) ok = false;
+    }
+    if (!any) {
+      toast('先输入拼写再提交', 'bad');
+      if (inputs[0]) inputs[0].focus();
+      return;
+    }
+    gradeTask(ok ? 1 : 2);
   }
 
   function tryFinishTask() {
@@ -2310,7 +3325,6 @@
     var layer = document.getElementById('task-layer');
     if (layer) layer.remove();
     t.resolve(result);
-
     stopSpeech();
   }
 
@@ -2320,23 +3334,58 @@
     if (t.answers.size === 0) { endTask(true); return; }
     var ok = await confirmDialog({
       title: '退出本轮？',
-      body: '已经作答 ' + t.answers.size + ' / ' + t.ids.length + ' 个词。退出后本轮不再继续，已作答的结果会保留并结算。',
+      body: '已经作答 ' + t.answers.size + ' / ' + t.ids.length + ' 个。退出后本轮不再继续，已作答的结果会保留并结算。',
       confirmText: '退出并保留',
       danger: true
     });
     if (ok) endTask(true);
   }
 
-  /* ----------------------------- 备份 / 导入 ----------------------------- */
+  function handleTaskAction(act, el) {
+    var t = App.task;
+    if (!t) return;
+    if (act === 'exit') { requestExitTask(); return; }
+    if (act === 'list') { t.listOpen = true; paintTask(); return; }
+    if (act === 'close-list') { t.listOpen = false; paintTask(); return; }
+    if (act === 'jump') { jumpTask(el.getAttribute('data-idx')); return; }
+    if (act === 'speak') {
+      var item = currentItem();
+      if (item) {
+        var text = isGroupItem(item) ? orderedPhrases(t, item).map(function (p) { return p.w; }).join(', ') : item.w;
+        speak(text).then(function (r) {
+          if (r.engine === 'muted') toast('语音已关闭，可在设置里开启', 'bad');
+          else if (!r.ok) toast('朗读失败：系统语音和在线发音都不可用', 'bad');
+        });
+      }
+      return;
+    }
+    if (act === 'select') { selectTask(el.getAttribute('data-idx')); return; }
+    if (act === 'reveal') { revealTask(); return; }
+    if (act === 'page-prev') { changeTaskPage(-1); return; }
+    if (act === 'page-next') { changeTaskPage(1); return; }
+    if (act === 'prev') { moveTask(-1); return; }
+    if (act === 'next') { moveTask(1); return; }
+    if (act === 'grade') { gradeTask(parseInt(el.getAttribute('data-value'), 10)); return; }
+    if (act === 'spell-submit') { submitSpell(); return; }
+    if (act === 'finish') { tryFinishTask(); return; }
+  }
+
+  /* ----------------------------- 备份 / 导入（v2 + v1 兼容） ----------------------------- */
 
   function backupJSON() {
     return JSON.stringify({
       app: '3500words',
-      version: 1,
+      version: 2,
+      format: 'vocab3500-v2',
       exportedAt: new Date().toISOString(),
-      slashed: Array.from(state.slashed),
-      unslashed: Array.from(state.unslashed),
-      recited: Array.from(state.recited),
+      activeBook: activeBookId(),
+      books: {
+        main: { name: BOOKS.main.name, total: WORDS.length },
+        phrases: { name: BOOKS.phrases.name, total: PHRASE_ITEMS.length }
+      },
+      slashed: Array.from(state.slashed).sort(function (a, b) { return a - b; }),
+      unslashed: Array.from(state.unslashed).sort(function (a, b) { return a - b; }),
+      recited: Array.from(state.recited).sort(function (a, b) { return a - b; }),
       records: state.records,
       settings: state.settings
     }, null, 2);
@@ -2351,21 +3400,35 @@
     return d;
   }
 
+  function backupFormatLabel(d) {
+    return (d && (d.version === 2 || d.format === 'vocab3500-v2')) ? '新格式 v2' : '旧格式 v1 · 自动迁移';
+  }
+
   function backupSummary(d) {
-    return '已斩 ' + d.slashed.length + ' 词 · 生词本 ' + d.unslashed.length + ' 词 · 本轮已背 ' +
-      (Array.isArray(d.recited) ? d.recited.length : 0) + ' 词 · 记录 ' +
-      (Array.isArray(d.records) ? d.records.length : 0) + ' 条';
+    return '已斩 ' + ((d.slashed || []).length) + ' · 生词本 ' + ((d.unslashed || []).length) +
+      ' · 本轮已背 ' + ((d.recited || []).length) + ' · 记录 ' + ((d.records || []).length) + ' 条';
+  }
+
+  function normalizeBackup(d) {
+    var settings = normalizeSettings(d.settings || {});
+    if (BOOKS[d.activeBook] && !(d.settings && d.settings.book)) settings.book = d.activeBook;
+    return {
+      slashed: new Set((d.slashed || []).filter(isNum)),
+      unslashed: new Set((d.unslashed || []).filter(isNum)),
+      recited: new Set((d.recited || []).filter(isNum)),
+      records: normalizeRecords(d.records || []),
+      settings: settings
+    };
   }
 
   function applyBackupData(d) {
-    var s = (d.settings && typeof d.settings === 'object') ? d.settings : {};
-    state.slashed = new Set(d.slashed.filter(isNum));
-    state.unslashed = new Set(d.unslashed.filter(isNum));
-    state.recited = new Set((Array.isArray(d.recited) ? d.recited : []).filter(isNum));
-    state.records = (Array.isArray(d.records) ? d.records : []).map(normalizeRecord).filter(Boolean).sort(cmpAsc);
-    state.settings = Object.assign(defaultSettings(), s);
-    var rate = Number(state.settings.rate);
-    state.settings.rate = (rate >= 0.5 && rate <= 2) ? rate : 1;
+    var p = normalizeBackup(d);
+    state.slashed = p.slashed;
+    state.unslashed = p.unslashed;
+    state.recited = p.recited;
+    state.records = p.records;
+    state.settings = p.settings;
+    App.pendingSearch = '';
     touch();
   }
 
@@ -2408,14 +3471,14 @@
 
     var ok = await confirmDialog({
       title: '导入这份备份？',
-      body: '将覆盖当前进度：' + esc(backupSummary(d)) + '。',
+      body: '将覆盖当前进度：' + esc(backupSummary(d)) + '。<br>格式：' + esc(backupFormatLabel(d)) + '。',
       confirmText: '覆盖导入',
       danger: true
     });
     if (!ok) return;
 
     applyBackupData(d);
-    toast('备份已导入', 'good');
+    toast('备份已导入（' + backupFormatLabel(d) + '）', 'good');
     finishImport();
   }
 
@@ -2425,7 +3488,7 @@
       '<div class="modal-backdrop">' +
         '<div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="paste-title">' +
           '<h2 id="paste-title">粘贴导入存档</h2>' +
-          '<p>把之前「复制存档」得到的 JSON 粘贴到下面。导入会覆盖当前全部进度，建议先复制一份当前存档。</p>' +
+          '<p>把之前「复制存档」得到的 JSON 粘贴到下面。支持新格式 v2 和旧格式 v1；导入会覆盖当前全部进度。</p>' +
           '<textarea class="import-area" id="import-text" rows="8" spellcheck="false" autocomplete="off" placeholder="在这里粘贴存档 JSON…"></textarea>' +
           '<p class="modal-hint" id="import-hint">可以直接 Ctrl+V 粘贴，或点「读取剪贴板」。</p>' +
           '<div class="modal-actions">' +
@@ -2494,7 +3557,7 @@
         var d = pending;
         close();
         applyBackupData(d);
-        toast('存档已导入', 'good');
+        toast('存档已导入（' + backupFormatLabel(d) + '）', 'good');
         finishImport();
         return;
       }
@@ -2509,7 +3572,7 @@
       pending = d;
       okBtn.textContent = '确认覆盖';
       okBtn.className = 'btn btn-danger btn-sm';
-      setHint('将覆盖当前进度：' + backupSummary(d) + '。再点一次「确认覆盖」。', 'is-bad');
+      setHint('将覆盖当前进度：' + backupSummary(d) + '（' + backupFormatLabel(d) + '）。再点一次「确认覆盖」。', 'is-bad');
     });
 
     root.querySelector('.modal-backdrop').addEventListener('click', function (e) {
@@ -2526,7 +3589,7 @@
             resetPending();
             setHint('已自动读取剪贴板内容，点「导入」继续。', 'is-good');
           }
-        }).catch(function () { /* 自动读取失败时留给手动粘贴 */ });
+        }).catch(function () { /* 留给手动粘贴 */ });
       }
     }, 60);
   }
@@ -2534,8 +3597,8 @@
   async function resetSeed() {
     var ok = await confirmDialog({
       title: '恢复初始进度？',
-      body: '会用原 C++ 版存档覆盖当前进度：已斩 ' + (SEED.slashed || []).length +
-        ' 词、生词本 ' + (SEED.unslashed || []).length + ' 词，并恢复初始记录。',
+      body: '会用原 C++ 版存档覆盖当前进度：已斩 ' + (SEED.slashed || []).length + ' 词、生词本 ' + (SEED.unslashed || []).length +
+        ' 词，并恢复默认流程和设置。',
       confirmText: '恢复',
       danger: true
     });
@@ -2550,7 +3613,7 @@
   async function clearAll() {
     var ok = await confirmDialog({
       title: '清空所有进度？',
-      body: '将删除全部已斩、生词本、背诵进度和学习记录，且无法撤销。建议先导出备份。',
+      body: '将删除全部已斩、生词本、背诵进度、学习记录和所有词书的进度，且无法撤销。建议先导出备份。',
       confirmText: '确认清空',
       danger: true
     });
@@ -2568,32 +3631,22 @@
 
   /* ----------------------------- 事件绑定 ----------------------------- */
 
-  function handleTaskAction(act, el, e) {
-    var t = App.task;
-    if (!t) return;
+  function retestType(type) {
+    var recs = state.records.filter(function (r) { return r.type === type && r.book === activeBookId(); });
+    if (!recs.length) { toast('这一类还没有记录', 'bad'); return; }
+    flowRetestRecords(recs, '重测 · ' + typeName(type), '#/records/' + type);
+  }
 
-    if (act === 'exit') { requestExitTask(); return; }
-    if (act === 'list') { t.listOpen = true; paintTask(); return; }
-    if (act === 'close-list') { t.listOpen = false; paintTask(); return; }
-    if (act === 'jump') { jumpTask(el.getAttribute('data-idx')); return; }
-    if (act === 'speak') {
-      var w = currentWord();
-      if (w) {
-        speak(w.w).then(function (r) {
-          if (r.engine === 'muted') toast('语音已关闭，可在设置里开启', 'bad');
-          else if (!r.ok) toast('朗读失败：系统语音和在线发音都不可用', 'bad');
-        });
-      }
-      return;
-    }
-    if (act === 'select') { selectTask(el.getAttribute('data-idx')); return; }
-    if (act === 'reveal') { revealTask(); return; }
-    if (act === 'page-prev') { changeTaskPage(-1); return; }
-    if (act === 'page-next') { changeTaskPage(1); return; }
-    if (act === 'prev') { moveTask(-1); return; }
-    if (act === 'next') { moveTask(1); return; }
-    if (act === 'grade') { gradeTask(parseInt(el.getAttribute('data-value'), 10)); return; }
-    if (act === 'finish') { tryFinishTask(); return; }
+  function retestDate(type, date) {
+    var recs = state.records.filter(function (r) { return r.type === type && r.date === date && r.book === activeBookId(); });
+    if (!recs.length) { toast('这一天没有可重测的记录', 'bad'); return; }
+    flowRetestRecords(recs, '重测 · ' + typeName(type) + ' · ' + fmtDateCN(date), '#/records/' + type + '/' + date);
+  }
+
+  function retestRecord(id) {
+    var r = recordById(id);
+    if (!r) { toast('记录不存在', 'bad'); return; }
+    flowRetestRecords([r], '重测记录 ' + r.id, '#/records/' + r.type + '/' + r.date + '/' + encodeURIComponent(r.id));
   }
 
   function bindEvents() {
@@ -2611,7 +3664,7 @@
 
       var taskEl = e.target.closest ? e.target.closest('[data-task]') : null;
       if (taskEl && App.task) {
-        handleTaskAction(taskEl.getAttribute('data-task'), taskEl, e);
+        handleTaskAction(taskEl.getAttribute('data-task'), taskEl);
         return;
       }
 
@@ -2626,7 +3679,17 @@
         case 'flow-recite': flowRecite(); break;
         case 'flow-reslash': flowReslash(); break;
         case 'reset-recite': flowResetRecite(); break;
-        case 'retest': flowRetest(actionEl.getAttribute('data-type'), actionEl.getAttribute('data-date')); break;
+        case 'phrase-test': flowPhraseTest(parseInt(actionEl.getAttribute('data-no'), 10), actionEl.getAttribute('data-mode')); break;
+        case 'manage': manageWord(parseInt(actionEl.getAttribute('data-no'), 10), actionEl.getAttribute('data-op')); break;
+        case 'switch-book': switchBook(actionEl.getAttribute('data-book')); break;
+        case 'retest-type': retestType(actionEl.getAttribute('data-type')); break;
+        case 'retest-date': retestDate(actionEl.getAttribute('data-type'), actionEl.getAttribute('data-date')); break;
+        case 'retest-record': retestRecord(actionEl.getAttribute('data-id')); break;
+        case 'module-add': moduleAdd(actionEl.getAttribute('data-type')); break;
+        case 'module-up': moduleMove(parseInt(actionEl.getAttribute('data-idx'), 10), -1); break;
+        case 'module-down': moduleMove(parseInt(actionEl.getAttribute('data-idx'), 10), 1); break;
+        case 'module-del': moduleDelete(parseInt(actionEl.getAttribute('data-idx'), 10)); break;
+        case 'module-reset': moduleReset(); break;
         case 'export-kind': exportKind = parseInt(actionEl.getAttribute('data-kind'), 10) || 1; viewExport(); break;
         case 'export-download':
           download('export.txt', exportText(exportList(exportKind)));
@@ -2671,7 +3734,7 @@
           break;
         case 'backup':
           download('vocab3500-backup-' + todayISO() + '.json', backupJSON());
-          toast('备份已导出', 'good');
+          toast('备份已导出（新格式 v2）', 'good');
           break;
         case 'import':
           var fi = $('#import-file');
@@ -2688,9 +3751,6 @@
       if (App.task) {
         var t = App.task;
         var tag = (e.target && e.target.tagName) || '';
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-        var onButton = e.target && e.target.closest && e.target.closest('button');
-        if (onButton && (e.key === ' ' || e.key === 'Enter')) return;
 
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -2699,6 +3759,11 @@
           return;
         }
         if (t.listOpen) return;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+        var onButton = e.target && e.target.closest && e.target.closest('button');
+        if (onButton && (e.key === ' ' || e.key === 'Enter')) return;
+
         if (e.key === ' ' || e.key === 'Spacebar') {
           e.preventDefault();
           revealTask();
@@ -2717,12 +3782,21 @@
       if (e.key === 'Escape') closeSidebar();
     });
 
+    document.addEventListener('keydown', function (e) {
+      if (!App.task || App.task.mode !== 'spell') return;
+      if (e.key === 'Enter' && e.target && e.target.classList && e.target.classList.contains('spell-input')) {
+        e.preventDefault();
+        submitSpell();
+      }
+    });
+
     window.addEventListener('hashchange', function () {
       if (App.task) {
         if (App.lockHash) history.replaceState(null, '', App.lockHash);
         toast('请先完成或退出当前任务', 'bad');
         return;
       }
+      App.pendingSearch = '';
       render();
     });
 
@@ -2759,10 +3833,13 @@
   /* ----------------------------- 启动 ----------------------------- */
 
   function init() {
-    if (!TOTAL) {
-      $('#view').innerHTML =
-        '<div class="empty"><div class="empty-ico"><svg class="ic"><use href="#i-x"></use></svg></div>' +
-        '<h2>词库加载失败</h2><p>请确认 data/words.js 与 index.html 在同一个站点目录下，并且文件没有损坏。</p></div>';
+    if (!ITEM_MAP.size) {
+      var view = $('#view');
+      if (view) {
+        view.innerHTML =
+          '<div class="empty"><div class="empty-ico"><svg class="ic"><use href="#i-x"></use></svg></div>' +
+          '<h2>词库加载失败</h2><p>请确认 data/words.js、data/phrases.js 与 index.html 在同一个站点目录下，并且文件没有损坏。</p></div>';
+      }
       return;
     }
 
@@ -2781,14 +3858,19 @@
     init();
   }
 
-  /* 便于调试：控制台可查看当前状态 */
   window.__vocab = {
     state: state,
     arrange: arrange,
     words: WORDS,
+    items: ALL_ITEMS,
+    books: BOOKS,
     render: render,
     speech: speech,
     speechStatus: speechStatus,
-    speak: speak
+    speak: speak,
+    manageWord: manageWord,
+    touch: touch,
+    getTask: function () { return App.task; },
+    getRoute: function () { return parseRoute(); }
   };
 })();
