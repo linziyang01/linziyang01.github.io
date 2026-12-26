@@ -421,10 +421,29 @@
     unslashed: new Set(),
     recited: new Set(),
     records: [],
-    settings: { voice: true, rate: 1, autoSpeak: true, onlineAudio: true, book: 'main', reviewDays: DEFAULT_REVIEW_DAYS.slice(), modules: defaultModules() }
+    settings: { voice: true, rate: 1, autoSpeak: true, onlineAudio: true, book: 'main', reviewDays: DEFAULT_REVIEW_DAYS.slice(), flows: defaultFlows() }
   };
 
   var arrangeCache = null;
+
+  /* 背生词流程按词书分开保存：每本书一套模块配置，互不影响 */
+  function defaultFlows() {
+    var o = {};
+    BOOK_IDS.forEach(function (id) { o[id] = defaultModules(); });
+    return o;
+  }
+
+  function normalizeFlows(raw, legacyModules) {
+    var src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : null;
+    var o = {};
+    BOOK_IDS.forEach(function (id) {
+      var arr = src ? src[id] : undefined;
+      /* 旧存档只有一份全局 modules：迁移时所有词书先共用这一份，之后可各自修改 */
+      if (arr === undefined && Array.isArray(legacyModules)) arr = legacyModules;
+      o[id] = normalizeModules(arr);
+    });
+    return o;
+  }
 
   function normalizeSettings(raw) {
     var r = (raw && typeof raw === 'object') ? raw : {};
@@ -435,11 +454,20 @@
       onlineAudio: r.onlineAudio !== false,
       book: BOOKS[r.book] ? r.book : 'main',
       reviewDays: (r.reviewDays === undefined) ? DEFAULT_REVIEW_DAYS.slice() : normalizeReviewDays(r.reviewDays),
-      modules: normalizeModules(r.modules)
+      flows: normalizeFlows(r.flows, r.modules)
     };
   }
 
   function defaultSettings() { return normalizeSettings({}); }
+
+  function modulesFor(bookId) {
+    var id = BOOKS[bookId] ? bookId : activeBookId();
+    if (!state.settings.flows) state.settings.flows = {};
+    if (!Array.isArray(state.settings.flows[id])) state.settings.flows[id] = defaultModules();
+    return state.settings.flows[id];
+  }
+
+  function activeModules() { return modulesFor(activeBookId()); }
 
   function normalizeType(raw) {
     if (raw === 'slash' || raw === 'recite' || raw === 'retest_pass' || raw === 'retest_fail') return raw;
@@ -1390,7 +1418,7 @@
 
   function finalCredential() {
     var out = null;
-    state.settings.modules.forEach(function (m, i) {
+    activeModules().forEach(function (m, i) {
       if (m.finalVerdict) out = { m: m, idx: i + 1 };
     });
     return out;
@@ -1409,7 +1437,7 @@
   }
 
   function flowChipsHtml() {
-    var mods = state.settings.modules;
+    var mods = activeModules();
     return '<div class="flow-chips">' + mods.map(function (m) {
       var rule = moduleRuleShort(m);
       return '<span class="flow-chip type-' + m.type + '"><b>' + esc(moduleName(m)) + '</b>' +
@@ -2297,7 +2325,7 @@
   }
 
   function moduleConfigHtml() {
-    var mods = state.settings.modules;
+    var mods = activeModules();
     return '<div class="module-list">' + mods.map(function (m, i) {
       return moduleCardHtml(m, i, mods.length);
     }).join('') + '</div>' +
@@ -2310,6 +2338,19 @@
     '<p class="small muted" style="margin-top:10px">每个模块独立设置重测；错误率 = 错词数 ÷ 本轮词数 × 100%。只有错误率严格大于阈值才会重测，最多重测到次数上限。「重测范围」可选：只测没过的词（每轮只考答错的词），或全部词（每轮重考整批，最终结果以最后一轮为准）。</p>' +
     '<p class="small muted" style="margin-top:6px">「最终凭据」只能选一个模块，它决定本批哪些词记入「已背」：按该模块走完重测后的最终结果（有重测时取最后一轮结果）为准，不是所有模块都要通过。一个都不选时沿用默认规则：所有计分模块都通过才算背过。背诵模块不计分，视为通过。</p>' +
     '<div class="flow-preview" style="margin-top:12px"><span class="small muted">预览</span>' + flowChipsHtml() + '</div>';
+  }
+
+  function importFlowHtml() {
+    var cur = activeBookId();
+    var others = BOOK_IDS.filter(function (id) { return id !== cur; });
+    if (!others.length) return '';
+    return '<div class="flow-import">' +
+      '<span class="small muted">从其他词书导入流程：</span>' +
+      others.map(function (id) {
+        return '<button type="button" class="btn btn-ghost btn-sm" data-action="import-flow" data-book="' + id + '">' +
+          esc(BOOKS[id].name) + '</button>';
+      }).join('') +
+      '</div>';
   }
 
   function viewSettings() {
@@ -2339,8 +2380,9 @@
         '</section>' +
 
         '<section class="panel settings-panel">' +
-          '<h2>背生词流程</h2><p>背生词与「现斩现学」的背诵阶段共用这套流程。三种模块任意数量、任意顺序；背诵模块只浏览，英译中与中译英拼写自动判分并可独立设置重测。</p>' +
+          '<h2>背生词流程</h2><p>当前词书「' + esc(bookName(book)) + '」单独使用一套流程；背生词与「现斩现学」的背诵阶段共用它。每本词书的流程互不影响，可分别设置；也可以从其他词书导入。</p>' +
           '<div style="margin-top:14px">' + moduleConfigHtml() + '</div>' +
+          importFlowHtml() +
         '</section>' +
 
         '<section class="panel settings-panel">' +
@@ -2485,9 +2527,10 @@
   function bindModuleSettings() {
     var view = $('#view');
     if (!view) return;
+    var curMods = activeModules();
     $$('.module-card', view).forEach(function (card) {
       var idx = parseInt(card.getAttribute('data-idx'), 10);
-      var m = state.settings.modules[idx];
+      var m = curMods[idx];
       if (!m) return;
       var rule = $('.module-rule', card);
       function refreshRule() {
@@ -2505,7 +2548,7 @@
         finalBox.addEventListener('change', function () {
           if (finalBox.checked) {
             /* 最终凭据只能选一个 */
-            state.settings.modules.forEach(function (mm) { if (mm !== m) mm.finalVerdict = false; });
+            curMods.forEach(function (mm) { if (mm !== m) mm.finalVerdict = false; });
           }
           m.finalVerdict = finalBox.checked;
           touch();
@@ -2555,14 +2598,14 @@
     var id = 'm' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36);
     var m = { id: id, type: type };
     if (type !== 'recite') { m.retestEnabled = true; m.retestErrorRate = 10; m.retestMax = 20; m.retestScope = 'wrong'; }
-    state.settings.modules.push(m);
+    activeModules().push(m);
     touch();
     viewSettings();
     toast('已添加「' + MODULE_TYPES[type] + '」模块', 'good');
   }
 
   function moduleMove(idx, delta) {
-    var list = state.settings.modules;
+    var list = activeModules();
     var to = idx + delta;
     if (idx < 0 || idx >= list.length || to < 0 || to >= list.length) return;
     var tmp = list[idx]; list[idx] = list[to]; list[to] = tmp;
@@ -2571,7 +2614,7 @@
   }
 
   function moduleDelete(idx) {
-    var list = state.settings.modules;
+    var list = activeModules();
     if (idx < 0 || idx >= list.length) return;
     if (list.length <= 1) { toast('至少要保留一个模块', 'bad'); return; }
     list.splice(idx, 1);
@@ -2581,10 +2624,30 @@
   }
 
   function moduleReset() {
-    state.settings.modules = defaultModules();
+    state.settings.flows[activeBookId()] = defaultModules();
     touch();
     viewSettings();
-    toast('已恢复默认流程', 'good');
+    toast('已恢复当前词书的默认流程', 'good');
+  }
+
+  /* 从其他词书导入流程：只覆盖当前词书的流程，来源词书不变 */
+  function importFlowFromBook(srcId) {
+    var dstId = activeBookId();
+    if (!BOOKS[srcId] || srcId === dstId) return;
+    var src = modulesFor(srcId);
+    confirmDialog({
+      title: '从其他词书导入流程？',
+      body: '将用「' + esc(BOOKS[srcId].name) + '」的背生词流程（' + src.length + ' 个模块）覆盖当前词书「' + esc(bookName(dstId)) + '」的流程；其他词书不受影响。',
+      confirmText: '覆盖导入',
+      danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      var copy = normalizeModules(JSON.parse(JSON.stringify(src)));
+      state.settings.flows[dstId] = copy;
+      touch();
+      viewSettings();
+      toast('已从「' + BOOKS[srcId].name + '」导入流程', 'good');
+    });
   }
 
   function switchBook(book) {
@@ -2623,7 +2686,7 @@
     opts = opts || {};
     var book = opts.book || activeBookId();
     var lib = libIds.slice();
-    var modules = state.settings.modules;
+    var modules = modulesFor(book);
     var completed = [];
     var passedSets = [];
     var verdictSets = [];
@@ -4196,6 +4259,7 @@
         case 'module-down': moduleMove(parseInt(actionEl.getAttribute('data-idx'), 10), 1); break;
         case 'module-del': moduleDelete(parseInt(actionEl.getAttribute('data-idx'), 10)); break;
         case 'module-reset': moduleReset(); break;
+        case 'import-flow': importFlowFromBook(actionEl.getAttribute('data-book')); break;
         case 'export-kind': exportKind = parseInt(actionEl.getAttribute('data-kind'), 10) || 1; viewExport(); break;
         case 'export-download':
           download('export.txt', exportText(exportList(exportKind)));
@@ -4384,6 +4448,8 @@
     speechStatus: speechStatus,
     speak: speak,
     manageWord: manageWord,
+    modulesFor: modulesFor,
+    activeModules: activeModules,
     touch: touch,
     getTask: function () { return App.task; },
     getRoute: function () { return parseRoute(); }

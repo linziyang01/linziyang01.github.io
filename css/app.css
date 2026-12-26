@@ -2675,3 +2675,15 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
   .settings-panel .book-pill { width: 100%; }
   .settings-panel .book-pill-meta { font-size: 9px; }
 }
+
+/* 从其他词书导入流程 */
+.flow-import {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.flow-import .btn { height: 30px; padding: 0 10px; font-size: 11.5px; }
