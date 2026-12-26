@@ -679,7 +679,8 @@
 
   /* 复习只认「背生词」记录本身（含旧版 learn）：每个词以最近一次真正背生词的日期为起点，
      按 1 / 2 / 3 / 5 / 7 … 天计算到期。复习记录（review）和管理记录不参与排期，
-     复习完成后也不会重排。 */
+     复习完成后也不会重排（到期日仍由背生词当天决定）；但当天已经复习过的词会从
+     当天的待复习集合中划掉，避免复习完仍反复提示「今日待复习」。 */
   function isStudyAnchor(r) {
     if (!r || r.managed || r.type !== 'recite') return false;
     if (r.review && r.legacyType !== 'learn') return false;
@@ -735,12 +736,21 @@
       if (days.indexOf(diff) >= 0) due.add(no);
     });
 
+    /* 今天已经复习过的词（今天带 review 标记的记录里作答过的词）：当天不再算待复习；
+       排期锚点不变，明天是否到期仍只看背生词日期 + 复习间隔。 */
+    var reviewedToday = new Set();
+    state.records.forEach(function (r) {
+      if (!r || !r.review || r.date !== today) return;
+      (r.ids || []).forEach(function (no) { if (activeIds[no]) reviewedToday.add(no); });
+    });
+    reviewedToday.forEach(function (no) { due.delete(no); });
+
     var unlearn = new Set();
     activeItems().forEach(function (it) {
       if (!state.slashed.has(it.no) && !reviewing.has(it.no)) unlearn.add(it.no);
     });
 
-    arrangeCache = { today: today, reviewing: reviewing, due: due, unlearn: unlearn };
+    arrangeCache = { today: today, reviewing: reviewing, due: due, unlearn: unlearn, reviewedToday: reviewedToday };
     return arrangeCache;
   }
 
@@ -1515,7 +1525,8 @@
         '<div class="hello-top"><span class="eyebrow">' + dateLine + '</span>' + bookSwitchHtml() + '</div>' +
         '<h1>' + greet + '，今天也<em>斩</em>一点。</h1>' +
         '<p>当前词书：' + esc(bookName(book)) + ' · 共 ' + fmtNum(total) + ' ' + unit + ' · 已斩 ' + fmtNum(slashed) +
-          ' · 生词本 ' + fmtNum(unslashed) + ' · 待复习 ' + fmtNum(due) + '</p>' +
+          ' · 生词本 ' + fmtNum(unslashed) + ' · 待复习 ' + fmtNum(due) +
+          (a.reviewedToday && a.reviewedToday.size ? ' · 今日已复习 ' + fmtNum(a.reviewedToday.size) : '') + '</p>' +
       '</section>' +
 
       '<section class="hero">' +
@@ -1656,17 +1667,19 @@
     var maxDay = reviewMaxDay();
 
     if (!dueIds.length) {
+      var doneToday = a.reviewedToday ? a.reviewedToday.size : 0;
+      var donePrefix = doneToday ? '今天已复习的 ' + doneToday + ' ' + unit + '已从今日待复习中划掉。' : '';
       setView(pageHead('复习单词', reviewDays().length ? ('按 ' + reviewDaysLabel() + ' 天间隔排期，可在设置里修改。') : '还没有设置复习日，可在设置里填写。') +
         emptyState({
           icon: '#i-rotate',
-          title: '今天没有需要复习的单词',
-          desc: next
+          title: doneToday ? '今日复习已完成' : '今天没有需要复习的单词',
+          desc: donePrefix + (next
             ? '下一次到期在 ' + esc(fmtDateCN(next.date)) + '（' + (next.days === 1 ? '明天' : next.days + ' 天后') + '）。<br>现在可以去现斩现学，或把生词本清一清。'
             : !reviewDays().length
               ? '还没有设置复习日：去「设置 → 复习间隔」填写从背生词当天起第几天复习（例如 1, 2, 3, 5, 7）。'
               : anchorCount
                 ? '最近的「背生词」记录已经过了全部复习节点（最长 ' + maxDay + ' 天）；重新背过的' + unit + '会从背生词当天重新起算。'
-                : '还没有「背生词」记录；复习排期以背生词当天为起点计算。',
+                : '还没有「背生词」记录；复习排期以背生词当天为起点计算。'),
           action: { href: '#/learn', label: '去现斩现学' }
         }));
       return;
