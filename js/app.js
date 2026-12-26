@@ -376,6 +376,12 @@
     var b = BOOKS[id || activeBookId()];
     return (b && b.unit) || '词';
   }
+  function anyBookHasGroups() {
+    for (var i = 0; i < BOOK_IDS.length; i++) {
+      if (BOOKS[BOOK_IDS[i]].hasGroups) return true;
+    }
+    return false;
+  }
   function itemInBook(no, book) {
     var it = ITEM_MAP.get(no);
     return !!it && it.books.indexOf(book || activeBookId()) >= 0;
@@ -1244,6 +1250,9 @@
     var bookTag = document.getElementById('top-book');
     if (bookTag) bookTag.textContent = bookName(book);
 
+    var phraseLink = document.querySelector('.nav-link[data-route="phrases"]');
+    if (phraseLink) phraseLink.style.display = anyBookHasGroups() ? '' : 'none';
+
     var crumb = document.getElementById('crumb-page');
     if (crumb) {
       if (route.name === 'records' && route.params.length) crumb.textContent = '记录明细';
@@ -1503,7 +1512,7 @@
         actionCard('#/slash', 'i-zap', 'red', '斩！', '批量初筛，只分类不背') +
         actionCard('#/recite', 'i-layers', 'green', '背生词', '生词本抽 20，模块可配') +
         actionCard('#/reslash', 'i-refresh', 'blue', '重斩生词', '会的毕业，错的保持原状') +
-        actionCard('#/phrases', 'i-grid', 'cyan', '词组专练', '相似词组捆绑打乱测试') +
+        (anyBookHasGroups() ? actionCard('#/phrases', 'i-grid', 'cyan', '词组专练', '相似词组捆绑打乱测试') : '') +
         actionCard('#/wordbook', 'i-book', 'green', '生词本', fmtNum(unslashed) + ' 条，查看/管理') +
         actionCard('#/slashed', 'i-check', 'red', '已斩列表', fmtNum(slashed) + ' 条，查看/管理') +
         actionCard('#/records', 'i-chart', '', '学习记录', '四大类 · 日期 · 记录') +

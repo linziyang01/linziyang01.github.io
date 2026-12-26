@@ -24,11 +24,6 @@ window.BOOK_CONFIG = [
     words: true, phrases: false
   },
   {
-    id: 'phrases', name: '常用词组', short: '常用词组',
-    desc: '29 组相似词组，可捆绑可拆开', unit: '组',
-    words: false, phrases: true
-  },
-  {
     id: 'prep', name: '介词搭配', short: '介词搭配',
     desc: '203 条介词搭配，全部不捆绑、按单词处理', unit: '条',
     words: false, phrases: false,
