@@ -2313,6 +2313,7 @@
   }
 
   function viewSettings() {
+    var keepY = window.scrollY || window.pageYOffset || 0;
     var s = state.settings;
     var st = speechStatus();
     var voiceNote = speechNoteText();
@@ -2462,6 +2463,7 @@
     }
 
     bindModuleSettings();
+    if (keepY) window.scrollTo(0, keepY);
   }
 
   function saveReviewDaysFromInput(silent) {
@@ -3061,6 +3063,7 @@
   function manageWord(no, op) {
     var it = ITEM_MAP.get(no);
     if (!it) return;
+    var keepY = window.scrollY || window.pageYOffset || 0;
     var inBook = state.unslashed.has(no);
     var inSlash = state.slashed.has(no);
     var inRec = state.recited.has(no);
@@ -3118,6 +3121,10 @@
     /* 不整页刷新：列表里的单词和顺序保持不动，只在原位置标出改成了什么 */
     markManagedRow(no, label);
     toast(label + '：' + (isGroupItem(it) ? it.title : it.w), 'good');
+    /* 兜底：无论浏览器怎么处理焦点/重排，都不让页面跳回顶部 */
+    if (Math.abs((window.scrollY || window.pageYOffset || 0) - keepY) > 1) {
+      window.scrollTo(0, keepY);
+    }
   }
 
   /* ----------------------------- 任务引擎 ----------------------------- */
