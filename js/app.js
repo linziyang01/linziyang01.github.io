@@ -40,7 +40,7 @@
   var BOOK_IDS = ['main', 'phrases'];
 
   var TOTAL = WORDS.length;
-  var INTERVALS = [1, 2, 3, 5, 7, 9, 12, 14, 17, 21];
+  var DEFAULT_REVIEW_DAYS = [1, 2, 3, 5, 7, 9, 12, 14, 17, 21];
   var STUDY_BATCH = 20;
   var SCREEN_BATCH = 100;
   var STORAGE_KEY = 'vocab3500.web.v1';
@@ -63,6 +63,32 @@
     if (!isFinite(n)) return def;
     n = Math.round(n);
     return Math.max(min, Math.min(max, n));
+  }
+
+  /* 复习间隔：从背生词当天起算，第 N 天到期复习；可手动填写任意正整数，留空表示不排期 */
+  function normalizeReviewDays(raw) {
+    var list = Array.isArray(raw) ? raw : String(raw == null ? '' : raw).split(/[\s,，、;；|]+/);
+    var seen = {}, out = [];
+    list.forEach(function (v) {
+      if (out.length >= 120) return;
+      var n = Math.round(Number(v));
+      if (!isFinite(n) || n < 1 || n > 3650) return;
+      if (seen[n]) return;
+      seen[n] = 1;
+      out.push(n);
+    });
+    out.sort(function (a, b) { return a - b; });
+    return out;
+  }
+
+  function reviewDays() { return state.settings.reviewDays || []; }
+  function reviewMaxDay() {
+    var d = reviewDays();
+    return d.length ? d[d.length - 1] : 0;
+  }
+  function reviewDaysLabel() {
+    var d = reviewDays();
+    return d.length ? d.join(' / ') : '未设置';
   }
 
   function normalizeModules(arr) {
@@ -229,7 +255,7 @@
     unslashed: new Set(),
     recited: new Set(),
     records: [],
-    settings: { voice: true, rate: 1, autoSpeak: true, onlineAudio: true, book: 'main', modules: defaultModules() }
+    settings: { voice: true, rate: 1, autoSpeak: true, onlineAudio: true, book: 'main', reviewDays: DEFAULT_REVIEW_DAYS.slice(), modules: defaultModules() }
   };
 
   var arrangeCache = null;
@@ -242,6 +268,7 @@
       autoSpeak: r.autoSpeak !== false,
       onlineAudio: r.onlineAudio !== false,
       book: BOOKS[r.book] ? r.book : 'main',
+      reviewDays: (r.reviewDays === undefined) ? DEFAULT_REVIEW_DAYS.slice() : normalizeReviewDays(r.reviewDays),
       modules: normalizeModules(r.modules)
     };
   }
@@ -502,14 +529,16 @@
     var reviewing = new Set();
     var due = new Set();
     var activeIds = {};
+    var days = reviewDays();
+    var maxDay = reviewMaxDay();
     activeItems().forEach(function (it) { activeIds[it.no] = 1; });
 
     studyAnchors().forEach(function (date, no) {
       if (!activeIds[no]) return;
       var diff = daysBetween(date, today);
       if (diff < 0) return;
-      if (diff <= 21) reviewing.add(no);
-      if (INTERVALS.indexOf(diff) >= 0) due.add(no);
+      if (maxDay && diff <= maxDay) reviewing.add(no);
+      if (days.indexOf(diff) >= 0) due.add(no);
     });
 
     var unlearn = new Set();
@@ -539,13 +568,14 @@
     var today = todayISO();
     var best = null;
     var activeIds = {};
+    var days = reviewDays();
     activeItems().forEach(function (it) { activeIds[it.no] = 1; });
     studyAnchors().forEach(function (date, no) {
       if (!activeIds[no]) return;
       var diff = daysBetween(date, today);
-      if (diff < 0 || diff > 21) return;
-      for (var i = 0; i < INTERVALS.length; i++) {
-        var step = INTERVALS[i];
+      if (diff < 0) return;
+      for (var i = 0; i < days.length; i++) {
+        var step = days[i];
         if (step > diff) {
           if (!best || step - diff < best.days) best = { days: step - diff, date: addDaysISO(today, step - diff) };
           break;
@@ -1242,7 +1272,7 @@
     var todayTitle, todayDesc, primary, secondary;
     if (due > 0) {
       todayTitle = '先清掉 ' + due + ' 个到期复习';
-      todayDesc = '以背生词那天为起点，按 1 / 2 / 3 / 5 / 7 … 天算到期；复习完不重排。';
+      todayDesc = '以背生词那天为起点，按 ' + reviewDaysLabel() + ' 天算到期；复习完不重排。';
       primary = { href: '#/review', label: '开始复习' };
       secondary = { href: '#/learn', label: '现斩现学' };
     } else if (remain > 0) {
@@ -1297,7 +1327,7 @@
               '<div class="mini-stat"><dt>今日待复习</dt><dd>' + due + '<small>' + unit + '</small></dd></div>' +
               '<div class="mini-stat"><dt>待学</dt><dd>' + fmtNum(pool) + '<small>' + unit + '</small></dd></div>' +
               '<div class="mini-stat"><dt>生词本待背</dt><dd>' + fmtNum(remain) + '<small>' + unit + '</small></dd></div>' +
-              '<div class="mini-stat"><dt>21 天内复习</dt><dd>' + fmtNum(a.reviewing.size) + '<small>' + unit + '</small></dd></div>' +
+              '<div class="mini-stat"><dt>' + (reviewMaxDay() ? reviewMaxDay() + ' 天内复习' : '复习中') + '</dt><dd>' + fmtNum(a.reviewing.size) + '<small>' + unit + '</small></dd></div>' +
             '</dl>' +
           '</div>' +
         '</div>' +
@@ -1412,16 +1442,20 @@
     var anchorCount = 0;
     activeItems().forEach(function (it) { if (anchors.has(it.no)) anchorCount++; });
 
+    var maxDay = reviewMaxDay();
+
     if (!dueIds.length) {
-      setView(pageHead('复习单词', '按 1 / 2 / 3 / 5 / 7 … 天间隔自动排队。') +
+      setView(pageHead('复习单词', reviewDays().length ? ('按 ' + reviewDaysLabel() + ' 天间隔排期，可在设置里修改。') : '还没有设置复习日，可在设置里填写。') +
         emptyState({
           icon: '#i-rotate',
           title: '今天没有需要复习的单词',
           desc: next
             ? '下一次到期在 ' + esc(fmtDateCN(next.date)) + '（' + (next.days === 1 ? '明天' : next.days + ' 天后') + '）。<br>现在可以去现斩现学，或把生词本清一清。'
-            : anchorCount
-              ? '最近一次「背生词」记录已经超过 21 天，本轮复习周期走完了；重新背过的' + unit + '会从背生词当天重新起算。'
-              : '还没有「背生词」记录；复习排期以背生词当天为起点计算。',
+            : !reviewDays().length
+              ? '还没有设置复习日：去「设置 → 复习间隔」填写从背生词当天起第几天复习（例如 1, 2, 3, 5, 7）。'
+              : anchorCount
+                ? '最近的「背生词」记录已经过了全部复习节点（最长 ' + maxDay + ' 天）；重新背过的' + unit + '会从背生词当天重新起算。'
+                : '还没有「背生词」记录；复习排期以背生词当天为起点计算。',
           action: { href: '#/learn', label: '去现斩现学' }
         }));
       return;
@@ -1432,9 +1466,9 @@
       title: '复习单词',
       desc: '今天到期的' + unit + '，全部过一遍。',
       heading: '今天有 ' + dueIds.length + ' 个' + unit + '到期',
-      lead: '复习只测不教：以每条「背生词」记录的当天为起点，按 1 / 2 / 3 / 5 / 7 … 天排期，今天到期的全部过一遍。',
+      lead: '复习只测不教：以每条「背生词」记录的当天为起点，按 ' + reviewDaysLabel() + ' 天排期，今天到期的全部过一遍。',
       steps: [
-        ['到期集合', '看最近一次「背生词」记录的日期，21 天内落在 1 / 2 / 3 / 5 / 7 … 天节点上的就是到期'],
+        ['到期集合', '看最近一次「背生词」记录的日期，最近 ' + maxDay + ' 天内落在 ' + reviewDaysLabel() + ' 天节点上的就是到期'],
         ['逐词自测', '不看释义，先回忆，再点「会 / 不会」'],
         ['记录', '结果分别写入「重测通过」「重测不会」，并打上「复习」标签；来源是最近的背生词记录'],
         ['不改变身份', '复习不会改动「已斩 / 生词本」，也不会把到期日往后挪']
@@ -1444,7 +1478,7 @@
       note: '提示：' + (preview || '—'),
       side: [
         ['今日到期', dueIds.length + '<small>' + unit + '</small>'],
-        ['21 天内复习中', fmtNum(a.reviewing.size) + '<small>' + unit + '</small>'],
+        [reviewMaxDay() ? reviewMaxDay() + ' 天内复习中' : '复习中', fmtNum(a.reviewing.size) + '<small>' + unit + '</small>'],
         ['生词本', fmtNum(countActiveSet(state.unslashed)) + '<small>' + unit + '</small>']
       ]
     }));
@@ -2113,6 +2147,21 @@
         '</section>' +
 
         '<section class="panel settings-panel">' +
+          '<h2>复习间隔</h2><p>从「背生词」记录当天起算，填写第几天到期复习，可随时手动调整；用逗号、空格或顿号分隔。留空表示不自动安排复习。</p>' +
+          '<div class="review-days-row">' +
+            '<input type="text" id="review-days" class="review-days-input" inputmode="numeric" autocomplete="off" spellcheck="false" value="' +
+              esc(reviewDays().join(', ')) + '" placeholder="例如 1, 2, 3, 5, 7, 9, 12, 14, 17, 21" aria-label="复习间隔天数">' +
+            '<button type="button" class="btn btn-primary btn-sm" data-action="save-review-days">保存</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-action="default-review-days">恢复默认</button>' +
+          '</div>' +
+          '<p class="small" id="review-days-preview" style="margin-top:8px;color:var(--accent)">' +
+            (reviewDays().length
+              ? '当前：第 ' + esc(reviewDays().join(' / ')) + ' 天复习（共 ' + reviewDays().length + ' 个节点，最长 ' + reviewMaxDay() + ' 天）'
+              : '当前：未设置任何复习日，不会产生到期复习') +
+          '</p>' +
+        '</section>' +
+
+        '<section class="panel settings-panel">' +
           '<h2>朗读</h2><p id="speech-note">' + esc(voiceNote) + '</p>' +
           '<p class="small" id="speech-engine" style="margin-top:6px;color:var(--accent)">当前引擎：' + esc(st.label) + '</p>' +
           '<div class="setting-row">' +
@@ -2187,6 +2236,14 @@
       '</div>'
     );
 
+    var rdInput = $('#review-days');
+    if (rdInput) {
+      rdInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); saveReviewDaysFromInput(); }
+      });
+      rdInput.addEventListener('blur', function () { saveReviewDaysFromInput(true); });
+    }
+
     var range = $('input[type="range"]', $('#view'));
     if (range) {
       range.addEventListener('input', function () {
@@ -2209,6 +2266,22 @@
     }
 
     bindModuleSettings();
+  }
+
+  function saveReviewDaysFromInput(silent) {
+    var inp = document.getElementById('review-days');
+    if (!inp) return;
+    var days = normalizeReviewDays(inp.value);
+    state.settings.reviewDays = days;
+    inp.value = days.join(', ');
+    var preview = document.getElementById('review-days-preview');
+    if (preview) {
+      preview.textContent = days.length
+        ? '当前：第 ' + days.join(' / ') + ' 天复习（共 ' + days.length + ' 个节点，最长 ' + days[days.length - 1] + ' 天）'
+        : '当前：未设置任何复习日，不会产生到期复习';
+    }
+    touch();
+    if (!silent) toast(days.length ? '复习间隔已保存' : '已清空复习间隔', 'good');
   }
 
   function bindModuleSettings() {
@@ -2865,6 +2938,7 @@
         idx: 0,
         scrollTop: 0,
         answers: new Map(),
+        groupMarks: new Map(),
         revealed: new Set(),
         seen: new Set(),
         listOpen: false,
@@ -2896,42 +2970,76 @@
     var active = i === t.idx;
     var isRecite = t.mode === 'recite';
     var isSpell = t.mode === 'spell';
+    var isGroup = isGroupItem(item);
     var showMeaning = isRecite || isSpell || !!a || t.revealed.has(no);
     var showEnglish = isRecite || !isSpell || !!a || t.revealed.has(no);
-    var cls = 'wl-row' + (active ? ' is-active' : '') + (a === 1 ? ' is-pass' : a === 2 ? ' is-fail' : '');
+    var cls = 'wl-row' + (active ? ' is-active' : '') + (a === 1 ? ' is-pass' : a === 2 ? ' is-fail' : '') +
+      (isGroup ? ' is-group' : '');
 
-    var status = isRecite
-      ? (active ? '<span class="wl-status now">在读</span>' : '<span class="wl-status"></span>')
-      : a === 1
-        ? '<span class="wl-status pass">' + (isSpell ? '对' : '会') + '</span>'
-        : a === 2
-          ? '<span class="wl-status fail">' + (isSpell ? '错' : '不会') + '</span>'
-          : active
-            ? '<span class="wl-status now">当前</span>'
-            : '<span class="wl-status none">未答</span>';
+    var marks = (isGroup && t.groupMarks) ? (t.groupMarks.get(no) || null) : null;
+    var markedCount = 0;
+    if (marks) {
+      for (var mk = 0; mk < marks.length; mk++) if (marks[mk]) markedCount++;
+    }
+
+    var status;
+    if (isRecite) {
+      status = active ? '<span class="wl-status now">在读</span>' : '<span class="wl-status"></span>';
+    } else if (a === 1) {
+      status = '<span class="wl-status pass">' + (isSpell ? '对' : '会') + '</span>';
+    } else if (a === 2) {
+      status = '<span class="wl-status fail">' + (isSpell ? '错' : '不会') + '</span>';
+    } else if (isGroup && markedCount > 0) {
+      status = '<span class="wl-status now">已判 ' + markedCount + '/' + marks.length + '</span>';
+    } else if (active) {
+      status = '<span class="wl-status now">当前</span>';
+    } else {
+      status = '<span class="wl-status none">未答</span>';
+    }
 
     var mainHtml;
-    if (isGroupItem(item)) {
+    if (isGroup) {
       var phrases = orderedPhrases(t, item);
       var parts = phrases.map(function (ph, k) {
         var num = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨'][k] || ((k + 1) + '.');
+        var markVal = marks ? marks[k] : 0;
+        var tail = '';
         if (isSpell) {
+          if (a) {
+            tail = '<span class="wp-marks">' +
+              (markVal === 1 ? '<span class="wp-mark ok">✓</span>' : markVal === 2 ? '<span class="wp-mark bad">✗</span>' : '') +
+              '</span>';
+          }
           return '<div class="wl-phrase"><span class="wp-no">' + num + '</span>' +
             '<span class="wp-zh">' + esc(ph.e) + '</span>' +
             (showEnglish ? '<span class="wp-arrow">→</span><span class="wp-en">' + esc(ph.w) + '</span>' : '') +
-            '</div>';
+            tail + '</div>';
         }
         if (isRecite) {
           return '<div class="wl-phrase"><span class="wp-no">' + num + '</span><span class="wp-en">' + esc(ph.w) + '</span>' +
             (ph.p ? '<span class="wp-phon">' + esc(ph.p) + '</span>' : '') +
             '<span class="wp-zh">' + esc(ph.e) + '</span></div>';
         }
+        if (t.mode === 'test') {
+          if (!a) {
+            tail = '<span class="wp-marks">' +
+              '<button type="button" class="wp-btn ok' + (markVal === 1 ? ' is-on' : '') + '" data-task="phrase-mark" data-idx="' + i +
+                '" data-k="' + k + '" data-value="1" aria-label="对：' + esc(ph.w) + '" title="对">✓</button>' +
+              '<button type="button" class="wp-btn bad' + (markVal === 2 ? ' is-on' : '') + '" data-task="phrase-mark" data-idx="' + i +
+                '" data-k="' + k + '" data-value="2" aria-label="错：' + esc(ph.w) + '" title="错">✗</button>' +
+              '</span>';
+          } else {
+            tail = '<span class="wp-marks">' +
+              (markVal === 1 ? '<span class="wp-mark ok">✓</span>' : markVal === 2 ? '<span class="wp-mark bad">✗</span>' : '') +
+              '</span>';
+          }
+        }
         return '<div class="wl-phrase"><span class="wp-no">' + num + '</span><span class="wp-en">' + esc(ph.w) + '</span>' +
           (ph.p ? '<span class="wp-phon">' + esc(ph.p) + '</span>' : '') +
-          (showMeaning ? '<span class="wp-zh">' + esc(ph.e) + '</span>' : '') + '</div>';
+          (showMeaning ? '<span class="wp-zh">' + esc(ph.e) + '</span>' : '') + tail + '</div>';
       }).join('');
       mainHtml = '<div class="wl-line"><span class="wl-word wl-group-title">' + esc(item.title) + '</span><span class="wl-imp">词组</span></div>' +
-        '<div class="wl-phrases">' + parts + (showMeaning ? '' : '<div class="wl-group-hint">释义已隐藏</div>') + '</div>';
+        '<div class="wl-phrases">' + parts + ((!showMeaning && t.mode === 'test') ? '<div class="wl-group-hint">逐个词组点 ✓ / ✗ 判断会不会；有一个 ✗ 整组算错</div>' : '') + '</div>';
     } else {
       mainHtml = '<div class="wl-line">' +
           '<span class="wl-word' + (showEnglish ? '' : ' is-masked') + '">' + (showEnglish ? esc(item.w) : '· · ·') + '</span>' +
@@ -2980,6 +3088,16 @@
         actions = '<button type="button" class="btn btn-ghost btn-sm" data-task="speak">' +
             '<svg class="ic"><use href="#i-sound"></use></svg>朗读</button>' +
           '<button type="button" class="btn btn-primary" data-task="finish">完成背诵</button>';
+      } else if (isGroup && t.mode === 'test') {
+        if (!a) {
+          actions += '<button type="button" class="btn btn-ghost btn-sm" data-task="reveal">' +
+            (t.revealed.has(item.no) ? '隐藏释义' : '显示释义') + '</button>';
+          var gm = t.groupMarks.get(item.no) || [];
+          var gDone = 0;
+          for (var gk = 0; gk < gm.length; gk++) if (gm[gk]) gDone++;
+          actions += '<span class="group-judge-hint">逐个词组点 ✓ / ✗' +
+            (gDone ? ' · 已判 ' + gDone + '/' + orderedPhrases(t, item).length : '') + '</span>';
+        }
       } else {
         if (!a) {
           actions += '<button type="button" class="btn btn-ghost btn-sm" data-task="reveal">' +
@@ -3243,15 +3361,15 @@
     return -1;
   }
 
-  function gradeTask(value) {
+  function applyGrade(no, value) {
     var t = App.task;
-    if (!t || t.mode === 'recite' || t.lock) return;
-    var no = t.ids[t.idx];
+    if (!t) return;
     t.answers.set(no, value);
     t.revealed.add(no);
     t.lock = true;
     paintTask();
 
+    /* 在用户手势内预读下一个词：老旧浏览器 / iOS 对自动朗读限制更严 */
     var nextIdx = nextUnansweredInPage(t, t.idx);
     if (nextIdx !== -1 && state.settings.autoSpeak && t.mode !== 'spell') {
       var nw = ITEM_MAP.get(t.ids[nextIdx]);
@@ -3279,6 +3397,71 @@
         toast('本页已答完，点「下一页」继续', 'good');
       }
     }, 190);
+  }
+
+  /* 词组逐条判定：每个词组单独记 ✓ / ✗，全部判完才落整组结论；有一个 ✗ 整组算错 */
+  function groupMarksOf(t, no, len) {
+    var old = t.groupMarks.get(no);
+    var arr = new Array(len);
+    for (var i = 0; i < len; i++) arr[i] = (old && old[i]) ? old[i] : 0;
+    t.groupMarks.set(no, arr);
+    return arr;
+  }
+
+  function completeGroupIfDone(t, no, idx) {
+    var item = ITEM_MAP.get(no);
+    if (!isGroupItem(item)) return false;
+    var len = orderedPhrases(t, item).length;
+    var arr = t.groupMarks.get(no);
+    if (!arr || arr.length !== len) return false;
+    var all = true, anyWrong = false;
+    for (var i = 0; i < arr.length; i++) {
+      if (!arr[i]) all = false;
+      if (arr[i] === 2) anyWrong = true;
+    }
+    if (!all) return false;
+    t.idx = idx;
+    applyGrade(no, anyWrong ? 2 : 1);
+    return true;
+  }
+
+  function markGroupPhrase(idx, k, value) {
+    var t = App.task;
+    if (!t || t.mode !== 'test' || t.lock) return;
+    var i = parseInt(idx, 10), kk = parseInt(k, 10);
+    if (isNaN(i) || i < 0 || i >= t.ids.length) return;
+    var no = t.ids[i];
+    var item = ITEM_MAP.get(no);
+    if (!isGroupItem(item) || t.answers.has(no)) return;
+    var len = orderedPhrases(t, item).length;
+    if (isNaN(kk) || kk < 0 || kk >= len) return;
+    var arr = groupMarksOf(t, no, len);
+    arr[kk] = (value === 2) ? 2 : 1;
+    t.idx = i;
+    if (completeGroupIfDone(t, no, i)) return;
+    paintTask();
+  }
+
+  function gradeTask(value) {
+    var t = App.task;
+    if (!t || t.mode === 'recite' || t.lock) return;
+    var no = t.ids[t.idx];
+    var item = ITEM_MAP.get(no);
+    if (t.mode === 'test' && isGroupItem(item) && !t.answers.has(no)) {
+      /* 键盘 Y / N：按顺序给当前组的下一个未判词组打 ✓ / ✗ */
+      var len = orderedPhrases(t, item).length;
+      var arr = groupMarksOf(t, no, len);
+      var target = -1;
+      for (var k = 0; k < len; k++) {
+        if (!arr[k]) { target = k; break; }
+      }
+      if (target === -1) return;
+      arr[target] = (value === 2) ? 2 : 1;
+      if (completeGroupIfDone(t, no, t.idx)) return;
+      paintTask();
+      return;
+    }
+    applyGrade(no, value);
   }
 
   var spellCache = {};
@@ -3330,17 +3513,21 @@
     var phrases = isGroupItem(item) ? orderedPhrases(t, item) : [item];
     var any = false;
     var ok = true;
+    var marks = [];
     for (var k = 0; k < phrases.length; k++) {
       var v = inputs[k] ? inputs[k].value : '';
       if (String(v).trim()) any = true;
-      if (!spellMatches(v, phrases[k].w)) ok = false;
+      var hit = spellMatches(v, phrases[k].w);
+      if (!hit) ok = false;
+      marks.push(hit ? 1 : 2);
     }
     if (!any) {
       toast('先输入拼写再提交', 'bad');
       if (inputs[0]) inputs[0].focus();
       return;
     }
-    gradeTask(ok ? 1 : 2);
+    if (isGroupItem(item)) t.groupMarks.set(item.no, marks);
+    applyGrade(item.no, ok ? 1 : 2);
   }
 
   function tryFinishTask() {
@@ -3431,6 +3618,10 @@
     if (act === 'prev') { moveTask(-1); return; }
     if (act === 'next') { moveTask(1); return; }
     if (act === 'grade') { gradeTask(parseInt(el.getAttribute('data-value'), 10)); return; }
+    if (act === 'phrase-mark') {
+      markGroupPhrase(el.getAttribute('data-idx'), el.getAttribute('data-k'), parseInt(el.getAttribute('data-value'), 10));
+      return;
+    }
     if (act === 'spell-submit') { submitSpell(); return; }
     if (act === 'finish') { tryFinishTask(); return; }
   }
@@ -3764,6 +3955,15 @@
           break;
         case 'export-copy':
           copyText(exportText(exportList(exportKind)));
+          break;
+        case 'save-review-days':
+          saveReviewDaysFromInput();
+          break;
+        case 'default-review-days':
+          state.settings.reviewDays = DEFAULT_REVIEW_DAYS.slice();
+          touch();
+          viewSettings();
+          toast('复习间隔已恢复默认', 'good');
           break;
         case 'toggle-voice':
           state.settings.voice = !state.settings.voice;

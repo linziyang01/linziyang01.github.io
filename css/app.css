@@ -2541,3 +2541,81 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
 .mcheck.mfinal input[type="checkbox"] { accent-color: #5ac48c; }
 .module-card.is-final .mcheck.mfinal span { color: #96e2ba; }
 .mnote { color: var(--muted); font-size: 11px; }
+
+/* ============================================================
+   词组逐条判定：每个词组后 ✓ / ✗；复习间隔设置
+   ============================================================ */
+
+.wl-phrase { align-items: center; }
+.wp-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+  align-self: center;
+}
+.wp-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  color: #6b7385;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.wp-btn.ok:hover { color: #96e2ba; border-color: rgba(90, 196, 140, 0.5); background: var(--green-soft); }
+.wp-btn.bad:hover { color: #f0a5ae; border-color: rgba(226, 112, 126, 0.5); background: var(--red-soft); }
+.wp-btn.ok.is-on { color: #96e2ba; border-color: rgba(90, 196, 140, 0.65); background: var(--green-soft); }
+.wp-btn.bad.is-on { color: #f0a5ae; border-color: rgba(226, 112, 126, 0.65); background: var(--red-soft); }
+.wp-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1;
+}
+.wp-mark.ok { color: #96e2ba; background: var(--green-soft); }
+.wp-mark.bad { color: #f0a5ae; background: var(--red-soft); }
+.group-judge-hint {
+  color: var(--accent);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.review-days-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.review-days-input {
+  flex: 1 1 260px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: #0c1017;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+.review-days-input:focus { outline: none; border-color: rgba(240, 180, 92, 0.6); box-shadow: 0 0 0 3px rgba(240, 180, 92, 0.1); }
+.review-days-input::placeholder { color: #4f5666; }
+
+@media (max-width: 700px) {
+  .wp-btn, .wp-mark { width: 30px; height: 30px; font-size: 13px; }
+  .wl-phrase { gap: 3px 6px; }
+  .group-judge-hint { width: 100%; white-space: normal; text-align: right; }
+}
