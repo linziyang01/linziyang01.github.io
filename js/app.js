@@ -690,6 +690,7 @@
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
+    try { ta.setSelectionRange(0, text.length); } catch (e) { /* noop */ }
     try {
       document.execCommand('copy');
       toast('已复制到剪贴板', 'good');
@@ -2357,11 +2358,12 @@
   }
 
   function applyBackupData(d) {
+    var s = (d.settings && typeof d.settings === 'object') ? d.settings : {};
     state.slashed = new Set(d.slashed.filter(isNum));
     state.unslashed = new Set(d.unslashed.filter(isNum));
-    state.recited = new Set((d.recited || []).filter(isNum));
-    state.records = (d.records || []).map(normalizeRecord).filter(Boolean).sort(cmpAsc);
-    state.settings = Object.assign(defaultSettings(), d.settings || {});
+    state.recited = new Set((Array.isArray(d.recited) ? d.recited : []).filter(isNum));
+    state.records = (Array.isArray(d.records) ? d.records : []).map(normalizeRecord).filter(Boolean).sort(cmpAsc);
+    state.settings = Object.assign(defaultSettings(), s);
     var rate = Number(state.settings.rate);
     state.settings.rate = (rate >= 0.5 && rate <= 2) ? rate : 1;
     touch();
@@ -2376,10 +2378,24 @@
     copyText(backupJSON());
   }
 
+  function readFileText(file) {
+    if (file && typeof file.text === 'function') return file.text();
+    return new Promise(function (resolve, reject) {
+      try {
+        var reader = new FileReader();
+        reader.onload = function () { resolve(String(reader.result || '')); };
+        reader.onerror = function () { reject(reader.error || new Error('read error')); };
+        reader.readAsText(file, 'utf-8');
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+
   async function importBackup(file) {
     var text;
     try {
-      text = await file.text();
+      text = await readFileText(file);
     } catch (e) {
       toast('读取文件失败', 'bad');
       return;
