@@ -2814,3 +2814,8 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
   .hello-top .book-switch { width: 100%; }
   .settings-panel .book-switch { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* 捆绑组测试：逐条打勾/打叉后，该条立即显示释义（与普通单词一致） */
+.wl-phrase.is-ok .wp-en { color: #c9efdb; }
+.wl-phrase.is-bad .wp-en { color: #f3c0c6; }
+.wl-phrase.is-ok .wp-zh, .wl-phrase.is-bad .wp-zh { color: var(--text-2); }

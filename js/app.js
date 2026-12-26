@@ -309,6 +309,7 @@
     home: ['首页', '学习台'],
     learn: ['现斩现学', '学习'],
     review: ['复习单词', '学习'],
+    exam: ['期末测试', '学习'],
     slash: ['斩！', '学习'],
     recite: ['背生词', '学习'],
     reslash: ['重斩生词', '学习'],
@@ -391,6 +392,24 @@
     return a;
   }
   function sample(arr, n) { return shuffle(arr).slice(0, Math.min(n, arr.length)); }
+
+  /* 背生词分批：按「小条」累计到 20。普通词 / 不捆绑词组 = 1 条，捆绑组 = 组内短语数；
+     按随机顺序累加，达到或超过 20 就停止，不再加入下一组（最后一组可以超过 20）。 */
+  function studyUnits(no) {
+    var it = ITEM_MAP.get(no);
+    return isGroupItem(it) ? Math.max(1, (it.phrases || []).length) : 1;
+  }
+  function pickStudyBatch(pool, limit) {
+    limit = limit || STUDY_BATCH;
+    var ordered = shuffle(pool);
+    var out = [], sum = 0;
+    for (var i = 0; i < ordered.length; i++) {
+      if (sum >= limit) break;
+      out.push(ordered[i]);
+      sum += studyUnits(ordered[i]);
+    }
+    return out;
+  }
   function uniqueSorted(iterable) { return Array.from(new Set(iterable)).sort(function (a, b) { return a - b; }); }
   function uniqueStrings(arr) {
     var seen = {}, out = [];
@@ -475,7 +494,7 @@
     var r = (raw && typeof raw === 'object') ? raw : {};
     return {
       voice: r.voice !== false,
-      rate: (typeof r.rate === 'number' && r.rate >= 0.5 && r.rate <= 2) ? r.rate : 1,
+      rate: 1,
       autoSpeak: r.autoSpeak !== false,
       onlineAudio: r.onlineAudio !== false,
       book: BOOKS[r.book] ? r.book : 'main',
@@ -1246,6 +1265,7 @@
     home: viewHome,
     learn: viewLearnIntro,
     review: viewReviewIntro,
+    exam: viewExamIntro,
     slash: viewSlashIntro,
     recite: viewReciteIntro,
     reslash: viewReslashIntro,
@@ -1526,12 +1546,12 @@
       secondary = { href: '#/learn', label: '现斩现学' };
     } else if (remain > 0) {
       todayTitle = '生词本里有 ' + remain + ' 个待背';
-      todayDesc = '按你配置的「背生词流程」抽 20 个，逐模块过关；没过的按模块规则重测。';
+      todayDesc = '按你配置的「背生词流程」' + (BOOKS[book].hasGroups ? '按小条累计凑满 20（最后一组可超过 20）' : '抽 20 个') + '，逐模块过关；没过的按模块规则重测。';
       primary = { href: '#/recite', label: '开始背生词' };
       secondary = { href: '#/learn', label: '现斩现学' };
     } else {
       todayTitle = '词库里还有 ' + fmtNum(pool) + ' ' + unit + '待学';
-      todayDesc = '现斩现学：先斩掉已经会的，不会的进生词本，再从里面抽 20 个按流程背。';
+      todayDesc = '现斩现学：先斩掉已经会的，不会的进生词本，再从里面' + (BOOKS[book].hasGroups ? '按小条累计凑满 20（最后一组可超过 20）' : '抽 20 个') + '按流程背。';
       primary = { href: '#/learn', label: '开始现斩现学' };
       secondary = book.hasGroups ? { href: '#/phrases', label: '词组专练' } : { href: '#/slash', label: '只斩不背' };
     }
@@ -1539,7 +1559,8 @@
     var recent = state.records.filter(function (r) { return r.book === book; }).slice().sort(cmpDesc).slice(0, 5);
     var recentHtml = recent.length ? recent.map(function (r) {
       var uniq = r.ids.length;
-      var tags = (r.managed ? ' · 管理' : '') + (r.review ? ' · 复习' : '');
+      var tags = (r.managed ? ' · 管理' : '') + (r.review ? ' · 复习' : '') +
+        (r.actions && r.actions.indexOf('期末测试') >= 0 ? ' · 期末测试' : '');
       return '<a class="recent-row" href="#/records/' + r.type + '/' + r.date + '/' + encodeURIComponent(r.id) + '">' +
         badge(r.type) +
         '<div class="recent-main"><strong>' + typeName(r.type) + ' · ' + uniq + ' ' + unit + '</strong>' +
@@ -1598,8 +1619,9 @@
       '<section class="action-grid">' +
         actionCard('#/learn', 'i-spark', '', '现斩现学', '初筛 100，再按流程背 20') +
         actionCard('#/review', 'i-rotate', 'blue', '复习单词', due > 0 ? due + ' 词今天到期' : '今天暂无到期') +
+        actionCard('#/exam', 'i-check', 'red', '期末测试', '生词本全部 ' + fmtNum(unslashed) + ' ' + unit + ' 重测一遍') +
         actionCard('#/slash', 'i-zap', 'red', '斩！', '批量初筛，只分类不背') +
-        actionCard('#/recite', 'i-layers', 'green', '背生词', '生词本抽 20，模块可配') +
+        actionCard('#/recite', 'i-layers', 'green', '背生词', BOOKS[book].hasGroups ? '生词本凑满 20 小条，模块可配' : '生词本抽 20，模块可配') +
         actionCard('#/reslash', 'i-refresh', 'blue', '重斩生词', '会的毕业，错的保持原状') +
         (anyBookHasGroups() ? actionCard('#/phrases', 'i-grid', 'cyan', '词组专练', '相似词组捆绑打乱测试') : '') +
         actionCard('#/wordbook', 'i-book', 'green', '生词本', fmtNum(unslashed) + ' 条，查看/管理') +
@@ -1633,7 +1655,9 @@
   function viewLearnIntro() {
     var pool = newPool();
     var a = arrange();
-    var unit = bookUnit(activeBookId());
+    var book = activeBookId();
+    var hasGroups = !!(BOOKS[book] && BOOKS[book].hasGroups);
+    var unit = bookUnit(book);
     if (!pool.length) {
       setView(pageHead('现斩现学', '先斩后学：会的直接斩掉，不会的进生词本，再当场背一批。') +
         emptyState({
@@ -1648,7 +1672,9 @@
     var steps = [
       ['抽词初筛', '从 ' + fmtNum(pool.length) + ' 个待学' + unit + '里随机抽 ' + Math.min(SCREEN_BATCH, pool.length) + ' 个'],
       ['斩 / 进生词本', '会 → 加入已斩并记入「斩」记录；不会 → 进生词本'],
-      ['现学', '从筛出的生词里抽 ' + Math.min(STUDY_BATCH, pool.length) + ' 个，按下面的流程走'],
+      ['现学', hasGroups
+        ? '从筛出的生词里按小条累计凑满 20（普通词 1 条，捆绑组按组内短语数，超过 20 不再加下一组），按下面的流程走'
+        : '从筛出的生词里抽 ' + Math.min(STUDY_BATCH, pool.length) + ' 个，按下面的流程走'],
       ['流程收尾', '没过的词按各自模块的重测规则处理'],
       ['结算', '整批流程完成后，通过的词记入「背生词」记录；不产生单独的现斩现学记录']
     ];
@@ -1657,7 +1683,7 @@
       eyebrow: 'Learn · 现斩现学',
       title: '现斩现学',
       desc: '斩和背分开记账，流程自己排。',
-      heading: '现斩现学，一批 20 个',
+      heading: hasGroups ? '现斩现学，一批凑满 20 小条' : '现斩现学，一批 20 个',
       lead: '初筛只回答「会 / 不会」，不占用记忆；筛出的生词立刻进入你配置的背生词流程。',
       extra: '<div class="flow-preview"><span class="small muted">当前流程</span>' + flowChipsHtml() + '</div>',
       steps: steps,
@@ -1781,7 +1807,9 @@
 
   function viewReciteIntro() {
     var book = activeBookId();
+    var hasGroups = !!(BOOKS[book] && BOOKS[book].hasGroups);
     var unit = bookUnit(book);
+    var subHead = hasGroups ? '从生词本凑满 20 小条（捆绑组按组内短语数累计），按你配置的流程背。' : '从生词本抽 20 个，按你配置的流程背。';
     var pool = activeItems().filter(function (it) {
       return state.unslashed.has(it.no) && !state.recited.has(it.no);
     }).map(function (it) { return it.no; });
@@ -1790,7 +1818,7 @@
       : '';
 
     if (!countActiveSet(state.unslashed)) {
-      setView(pageHead('背生词', '从生词本抽 20 个，按你配置的流程背。') +
+      setView(pageHead('背生词', subHead) +
         emptyState({
           icon: '#i-layers',
           title: '生词本还是空的',
@@ -1801,7 +1829,7 @@
     }
 
     if (!pool.length) {
-      setView(pageHead('背生词', '从生词本抽 20 个，按你配置的流程背。') +
+      setView(pageHead('背生词', subHead) +
         emptyState({
           icon: '#i-layers',
           title: '本轮生词已经全部背完',
@@ -1815,9 +1843,11 @@
     setView(introPage({
       eyebrow: 'Recite · 背生词',
       title: '背生词',
-      desc: '一次 20 个，按模块顺序自动往下走。',
-      heading: '本轮还剩 ' + pool.length + ' 个生词',
-      lead: '从生词本里随机抽 ' + Math.min(STUDY_BATCH, pool.length) + ' 个。流程顺序、模块数量、每个模块的重测规则都在设置里独立配置。',
+      desc: hasGroups ? '按小条累计凑满 20（普通词 1 条，捆绑组按组内短语数，超过 20 不再加下一组），按模块顺序自动往下走。' : '一次 20 个，按模块顺序自动往下走。',
+      heading: hasGroups ? '本轮还剩 ' + pool.length + ' ' + unit + '待背' : '本轮还剩 ' + pool.length + ' 个生词',
+      lead: hasGroups
+        ? '从生词本随机取若干' + unit + '，把捆绑组里的短语数累加起来，达到或超过 20 就停（最后一组可以超过 20，不再加下一组）。流程顺序、模块数量、每个模块的重测规则都在设置里独立配置。'
+        : '从生词本里随机抽 ' + Math.min(STUDY_BATCH, pool.length) + ' 个。流程顺序、模块数量、每个模块的重测规则都在设置里独立配置。',
       extra: '<div class="flow-preview"><span class="small muted">当前流程</span>' + flowChipsHtml() + '</div>',
       steps: [
         ['按流程走', '背诵模块手动完成；英译中 / 中译英拼写完成后自动进入下一部分'],
@@ -1826,13 +1856,58 @@
         ['结算', '计入已背：' + settleRuleText()]
       ],
       action: 'flow-recite',
-      actionLabel: '开始背这一批 · ' + Math.min(STUDY_BATCH, pool.length) + ' ' + unit,
+      actionLabel: hasGroups ? '开始背这一批 · 小条凑满 20' : '开始背这一批 · ' + Math.min(STUDY_BATCH, pool.length) + ' ' + unit,
       secondary: resetBtn,
       note: '背生词和现斩现学的背诵阶段共用同一套流程配置。',
       side: [
         ['生词本', fmtNum(countActiveSet(state.unslashed)) + '<small>' + unit + '</small>'],
         ['本轮待背', fmtNum(pool.length) + '<small>' + unit + '</small>'],
         ['本轮已背', fmtNum(countActiveSet(state.recited)) + '<small>' + unit + '</small>']
+      ]
+    }));
+  }
+
+  function viewExamIntro() {
+    var book = activeBookId();
+    var unit = bookUnit(book);
+    var total = countActiveSet(state.unslashed);
+    var bookItems = activeItems().filter(function (it) { return state.unslashed.has(it.no); });
+    var groups = 0, phrases = 0;
+    bookItems.forEach(function (it) {
+      if (isGroupItem(it)) { groups++; phrases += (it.phrases || []).length; }
+    });
+
+    if (!total) {
+      setView(pageHead('期末测试', '把生词本里的全部内容一次性重测一遍，记入重测记录。') +
+        emptyState({
+          icon: '#i-check',
+          title: '生词本是空的',
+          desc: '生词本里目前没有' + unit + '。先用「斩！」或「现斩现学」把不会的筛进生词本，再来做期末测试。',
+          action: { href: '#/slash', label: '去斩词' }
+        }));
+      return;
+    }
+
+    setView(introPage({
+      eyebrow: 'Final · 期末测试',
+      title: '期末测试',
+      desc: '生词本全量测试，一次测完。',
+      heading: '生词本全部 ' + total + ' ' + unit + '测试一遍',
+      lead: '把生词本里的所有' + unit + '全部过一遍，结果记入「重测通过 / 重测不会」并打「期末测试」标签。',
+      steps: [
+        ['全量抽取', '当前词书生词本里的 ' + total + ' ' + unit + '全部参加，顺序每次重新打乱'],
+        ['逐词自测', '先回忆，再点「会 / 不会」（捆绑组内逐条判 ✓ / ✗）'],
+        ['记录', '通过的记入「重测通过」、不会的记入「重测不会」，带「期末测试」标签并链接来源背生词记录'],
+        ['不改变身份', '不改动「已斩 / 生词本 / 本轮已背」，也不影响复习排期']
+      ],
+      action: 'flow-exam',
+      actionLabel: '开始期末测试 · ' + total + ' ' + unit,
+      secondary: '<p class="small muted" style="margin-top:10px">中途退出只记录已作答的部分，未作答的保持原状。</p>',
+      note: groups ? ('其中捆绑组 ' + groups + ' 组、组内短语 ' + phrases + ' 条；捆绑组按整组 1 ' + unit + ' 计。') : '提示：顺序每次进入都会重新打乱。',
+      side: [
+        ['生词本', fmtNum(total) + '<small>' + unit + '</small>'],
+        ['本轮已背', fmtNum(countActiveSet(state.recited)) + '<small>' + unit + '</small>'],
+        ['生词本外', fmtNum(Math.max(0, bookTotal() - countActiveSet(state.unslashed))) + '<small>' + unit + '</small>']
       ]
     }));
   }
@@ -2462,13 +2537,6 @@
             '<button type="button" class="switch" role="switch" aria-checked="' + (s.onlineAudio !== false ? 'true' : 'false') +
               '" aria-label="在线发音备用" data-action="toggle-online-audio"></button>' +
           '</div>' +
-          '<div class="setting-row">' +
-            '<div class="setting-copy"><strong>语速</strong><span>0.6 慢速 · 1.4 快速（仅系统语音）</span></div>' +
-            '<div class="range-wrap">' +
-              '<input type="range" min="0.6" max="1.4" step="0.05" value="' + s.rate + '" aria-label="语速" data-action="rate">' +
-              '<span class="range-val">' + Number(s.rate).toFixed(2) + '×</span>' +
-            '</div>' +
-          '</div>' +
           '<div class="setting-actions">' +
             '<button type="button" class="btn btn-ghost btn-sm" data-action="test-voice">试听 abandon</button>' +
           '</div>' +
@@ -2525,20 +2593,6 @@
         if (e.key === 'Enter') { e.preventDefault(); saveReviewDaysFromInput(); }
       });
       rdInput.addEventListener('blur', function () { saveReviewDaysFromInput(true); });
-    }
-
-    var range = $('input[type="range"]', $('#view'));
-    if (range) {
-      range.addEventListener('input', function () {
-        var v = parseFloat(range.value);
-        state.settings.rate = v;
-        var label = $('.range-val', $('#view'));
-        if (label) label.textContent = v.toFixed(2) + '×';
-        saveState();
-      });
-      range.addEventListener('change', function () {
-        toast('语速已调整为 ' + Number(state.settings.rate).toFixed(2) + '×', 'good');
-      });
     }
 
     var fileInput = $('#import-file');
@@ -2858,7 +2912,7 @@
       return;
     }
 
-    var batch = sample(Array.from(screen.failed), STUDY_BATCH);
+    var batch = pickStudyBatch(Array.from(screen.failed), STUDY_BATCH);
     var cycleStart = nowParts();
     var cycle = await runModuleSequence(batch, '现斩现学', { book: book });
     saveRecited(cycle.covered, { book: book, start: cycleStart });
@@ -3003,7 +3057,7 @@
     }).map(function (it) { return it.no; });
     if (!pool.length) { toast('本轮生词已经全部背完', 'bad'); return; }
 
-    var batch = sample(pool, STUDY_BATCH);
+    var batch = pickStudyBatch(pool, STUDY_BATCH);
     var start = nowParts();
     var cycle = await runModuleSequence(batch, '背生词', { book: book });
     saveRecited(cycle.covered, { book: book, start: start });
@@ -3081,6 +3135,48 @@
     touch();
     toast('背词进度已重置', 'good');
     render();
+  }
+
+  async function flowFinalExam() {
+    var book = activeBookId();
+    var unit = bookUnit(book);
+    var ids = activeItems().filter(function (it) {
+      return state.unslashed.has(it.no);
+    }).map(function (it) { return it.no; });
+    if (!ids.length) { toast('生词本是空的，没有可测试的' + unit, 'bad'); return; }
+
+    var start = nowParts();
+    var sourceIds = anchorSourceIdsFor(ids);
+    var res = await runTask({
+      ids: ids,
+      mode: 'test',
+      title: '期末测试',
+      subtitle: '生词本全部 ' + ids.length + ' ' + unit + ' · 结果记入重测通过 / 重测不会',
+      book: book
+    });
+
+    if (res.passed.size) addRecord('retest_pass', Array.from(res.passed), { book: book, start: start, sourceIds: sourceIds, actions: ['期末测试'] });
+    if (res.failed.size) addRecord('retest_fail', Array.from(res.failed), { book: book, start: start, sourceIds: sourceIds, actions: ['期末测试'] });
+
+    renderResult({
+      icon: res.failed.size ? 'i-rotate' : 'i-check',
+      tone: res.failed.size ? '' : 'green',
+      title: res.cancelled ? '期末测试已中断' : (res.failed.size ? '期末测试完成' : '期末测试全部通过'),
+      desc: '测试结果已记入重测记录；没有改变「已斩 / 生词本 / 本轮已背」和复习排期。',
+      stats: [
+        { label: '已测' + unit + '数', value: res.answered },
+        { label: '生词本总数', value: ids.length },
+        { label: '通过', value: res.passed.size, cls: 'pass' },
+        { label: '不会', value: res.failed.size, cls: 'fail' }
+      ],
+      note: '来源记录：' + esc(sourceIds.join('、') || '—') + '。标签：期末测试。',
+      actions: [
+        { href: '#/records/retest_pass', label: '看重测通过', primary: true },
+        { href: '#/records/retest_fail', label: '看重测不会' },
+        { href: '#/exam', label: '再测一遍' },
+        { href: '#/home', label: '回首页' }
+      ]
+    });
   }
 
   async function flowRetestRecords(records, label, backHref) {
@@ -3380,22 +3476,24 @@
             '<span class="wp-zh">' + esc(ph.e) + '</span></div>';
         }
         if (t.mode === 'test') {
-          if (!a) {
+          if (markVal === 1 || markVal === 2) {
             tail = '<span class="wp-marks">' +
-              '<button type="button" class="wp-btn ok' + (markVal === 1 ? ' is-on' : '') + '" data-task="phrase-mark" data-idx="' + i +
-                '" data-k="' + k + '" data-value="1" aria-label="对：' + esc(ph.w) + '" title="对">✓</button>' +
-              '<button type="button" class="wp-btn bad' + (markVal === 2 ? ' is-on' : '') + '" data-task="phrase-mark" data-idx="' + i +
-                '" data-k="' + k + '" data-value="2" aria-label="错：' + esc(ph.w) + '" title="错">✗</button>' +
+              (markVal === 1 ? '<span class="wp-mark ok">✓</span>' : '<span class="wp-mark bad">✗</span>') +
               '</span>';
           } else {
             tail = '<span class="wp-marks">' +
-              (markVal === 1 ? '<span class="wp-mark ok">✓</span>' : markVal === 2 ? '<span class="wp-mark bad">✗</span>' : '') +
+              '<button type="button" class="wp-btn ok" data-task="phrase-mark" data-idx="' + i +
+                '" data-k="' + k + '" data-value="1" aria-label="对：' + esc(ph.w) + '" title="对">✓</button>' +
+              '<button type="button" class="wp-btn bad" data-task="phrase-mark" data-idx="' + i +
+                '" data-k="' + k + '" data-value="2" aria-label="错：' + esc(ph.w) + '" title="错">✗</button>' +
               '</span>';
           }
         }
-        return '<div class="wl-phrase"><span class="wp-no">' + num + '</span><span class="wp-en">' + esc(ph.w) + '</span>' +
-          (ph.p ? '<span class="wp-phon">' + esc(ph.p) + '</span>' : '') +
-          (showMeaning ? '<span class="wp-zh">' + esc(ph.e) + '</span>' : '') + tail + '</div>';
+        var revealZh = showMeaning || markVal === 1 || markVal === 2;
+        return '<div class="wl-phrase' + (markVal === 1 ? ' is-ok' : markVal === 2 ? ' is-bad' : '') +
+          '"><span class="wp-no">' + num + '</span><span class="wp-en">' + esc(ph.w) + '</span>' +
+          (ph.p ? '<span class="wp-phon">' + esc(ph.p) + '</span>' : '') + tail +
+          (revealZh ? '<span class="wp-zh">' + esc(ph.e) + '</span>' : '') + '</div>';
       }).join('');
       mainHtml = '<div class="wl-line"><span class="wl-word wl-group-title">' + esc(item.title) + '</span><span class="wl-imp">词组</span></div>' +
         '<div class="wl-phrases">' + parts + ((!showMeaning && t.mode === 'test') ? '<div class="wl-group-hint">逐个词组点 ✓ / ✗ 判断会不会；有一个 ✗ 整组算错</div>' : '') + '</div>';
@@ -4295,6 +4393,7 @@
       switch (act) {
         case 'flow-learn': flowLearn(); break;
         case 'flow-review': flowReview(); break;
+        case 'flow-exam': flowFinalExam(); break;
         case 'flow-slash': flowSlash(); break;
         case 'flow-recite': flowRecite(); break;
         case 'flow-reslash': flowReslash(); break;
@@ -4503,6 +4602,8 @@
     activeModules: activeModules,
     touch: touch,
     getTask: function () { return App.task; },
-    getRoute: function () { return parseRoute(); }
+    getRoute: function () { return parseRoute(); },
+    pickStudyBatch: pickStudyBatch,
+    studyUnits: studyUnits
   };
 })();
