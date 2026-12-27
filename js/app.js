@@ -473,7 +473,7 @@
     unslashed: new Set(),
     recited: new Set(),
     records: [],
-    settings: { voice: true, rate: 1, autoSpeak: true, onlineAudio: true, book: 'main', reviewDays: DEFAULT_REVIEW_DAYS.slice(), flows: defaultFlows() }
+    settings: { voice: false, voiceOffDefault: true, rate: 1, autoSpeak: true, onlineAudio: true, book: 'main', reviewDays: DEFAULT_REVIEW_DAYS.slice(), flows: defaultFlows() }
   };
 
   var arrangeCache = null;
@@ -501,8 +501,10 @@
 
   function normalizeSettings(raw) {
     var r = (raw && typeof raw === 'object') ? raw : {};
+    var voiceOn = r.voiceOffDefault === true ? (r.voice === true) : false;
     return {
-      voice: r.voice !== false,
+      voice: voiceOn,
+      voiceOffDefault: true,
       rate: 1,
       autoSpeak: r.autoSpeak !== false,
       onlineAudio: r.onlineAudio !== false,
@@ -1150,6 +1152,169 @@
     speech.token++;
     try { if (synthAvailable()) speech.synth.cancel(); } catch (e) { /* noop */ }
     try { if (speech.audio) speech.audio.pause(); } catch (e) { /* noop */ }
+  }
+
+  /* ---------------- 对错音效（Web Audio 合成，无需外部音频文件） ---------------- */
+
+  var fxAudio = { ctx: null };
+
+  function getFxContext() {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try {
+      if (!fxAudio.ctx) fxAudio.ctx = new AC();
+      if (fxAudio.ctx.state === 'suspended' && fxAudio.ctx.resume) fxAudio.ctx.resume();
+      return fxAudio.ctx;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function fxTone(ctx, freq, startAt, dur, type, peak) {
+    try {
+      var o = ctx.createOscillator();
+      var g = ctx.createGain();
+      o.type = type || 'sine';
+      o.frequency.setValueAtTime(freq, startAt);
+      g.gain.setValueAtTime(0.0001, startAt);
+      g.gain.exponentialRampToValueAtTime(peak || 0.16, startAt + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(startAt);
+      o.stop(startAt + dur + 0.02);
+    } catch (e) { /* noop */ }
+  }
+
+  /* 返回音效结束后 resolve 的 Promise（总开关关闭时立即 resolve(0)） */
+  function playJudgeSfx(isCorrect) {
+    if (!state.settings.voice) return Promise.resolve(0);
+    var ctx = getFxContext();
+    var durMs = isCorrect ? 250 : 320;
+    if (!ctx) {
+      return new Promise(function (resolve) { setTimeout(function () { resolve(durMs); }, durMs); });
+    }
+    var now = ctx.currentTime;
+    if (isCorrect) {
+      fxTone(ctx, 659.25, now, 0.10, 'triangle', 0.18);
+      fxTone(ctx, 987.77, now + 0.085, 0.16, 'triangle', 0.18);
+    } else {
+      fxTone(ctx, 293.66, now, 0.13, 'triangle', 0.17);
+      fxTone(ctx, 196.0, now + 0.11, 0.21, 'triangle', 0.17);
+    }
+    return new Promise(function (resolve) {
+      setTimeout(function () { resolve(durMs); }, durMs);
+    });
+  }
+
+  /* ---------------- 播到「播完」才 resolve 的朗读（用于拼写提交后等待） ---------------- */
+
+  function synthUntilEnd(text, token) {
+    return new Promise(function (resolve) {
+      var settled = false, started = false, startTimer = null, endTimer = null;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        if (startTimer) clearTimeout(startTimer);
+        if (endTimer) clearTimeout(endTimer);
+        resolve(ok);
+      }
+      if (token !== speech.token) { finish(false); return; }
+      var u;
+      try {
+        u = new speech.Utterance(text);
+        u.lang = 'en-US';
+        u.rate = 1;
+        u.pitch = 1;
+        u.volume = 1;
+        if (!speech.voice) loadVoices();
+        if (speech.voice) u.voice = speech.voice;
+      } catch (e) { finish(false); return; }
+
+      u.onstart = function () { started = true; };
+      u.onend = function () { finish(token === speech.token); };
+      u.onerror = function () { finish(false); };
+
+      /* 1200ms 仍未开始读 → 视为系统语音不可用，触发在线回退 */
+      startTimer = setTimeout(function () {
+        if (started || token !== speech.token) return;
+        try { speech.synth.cancel(); } catch (e) { /* noop */ }
+        finish(false);
+      }, 1200);
+      endTimer = setTimeout(function () { finish(true); }, Math.max(8000, text.length * 550));
+
+      try {
+        speech.synth.cancel();
+        if (speech.synth.paused) speech.synth.resume();
+        speech.synth.speak(u);
+      } catch (e) { finish(false); }
+    });
+  }
+
+  function playOnlineEnd(text, token) {
+    return new Promise(function (resolve) {
+      var a = getAudio();
+      if (!a) { resolve(false); return; }
+      var settled = false, started = false, startTimer = null, endTimer = null;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(startTimer);
+        clearTimeout(endTimer);
+        a.onended = null;
+        a.onerror = null;
+        try { a.pause(); } catch (e) { /* noop */ }
+        resolve(ok);
+      }
+      a.onplaying = function () { started = true; };
+      a.ontimeupdate = function () { if (a.currentTime > 0) started = true; };
+      a.onended = function () { finish(token === speech.token); };
+      a.onerror = function () { finish(false); };
+
+      startTimer = setTimeout(function () { if (!started) finish(false); }, 3000);
+      endTimer = setTimeout(function () { finish(true); }, Math.max(10000, text.length * 650));
+
+      try {
+        a.pause();
+        a.src = 'https://dict.youdao.com/dictvoice?audio=' + encodeURIComponent(text) + '&type=2';
+        a.load();
+        var p = a.play();
+        if (p && typeof p.then === 'function') p.catch(function () { finish(false); });
+      } catch (e) { finish(false); }
+    });
+  }
+
+  function speakWordAndWait(text) {
+    var clean = cleanForSpeech(text);
+    if (!state.settings.voice) return Promise.resolve({ ok: false, engine: 'muted' });
+    if (!clean) return Promise.resolve({ ok: false, engine: 'empty' });
+
+    var token = ++speech.token;
+    try { if (synthAvailable()) speech.synth.cancel(); } catch (e) { /* noop */ }
+    try { if (speech.audio) speech.audio.pause(); } catch (e) { /* noop */ }
+
+    var onlineOn = state.settings.onlineAudio !== false;
+    var vs = speech.voices.length ? speech.voices : loadVoices();
+    var trySynth = synthAvailable() &&
+      (vs.length > 0 || !onlineOn) &&
+      (!speech.synthBroken || !onlineOn);
+
+    function online() {
+      if (!onlineOn) return Promise.resolve({ ok: false, engine: 'none' });
+      return playOnlineEnd(clean, token).then(function (ok) {
+        if (token !== speech.token) return { ok: false, engine: 'stale' };
+        return { ok: ok, engine: ok ? 'online' : 'none' };
+      });
+    }
+
+    if (trySynth) {
+      return synthUntilEnd(clean, token).then(function (ok) {
+        if (token !== speech.token) return { ok: false, engine: 'stale' };
+        if (ok) { speech.synthBroken = false; return { ok: true, engine: 'system' }; }
+        return online();
+      });
+    }
+    return online();
   }
 
   if (synthAvailable()) {
@@ -2536,9 +2701,9 @@
           '<h2>朗读</h2><p id="speech-note">' + esc(voiceNote) + '</p>' +
           '<p class="small" id="speech-engine" style="margin-top:6px;color:var(--accent)">当前引擎：' + esc(st.label) + '</p>' +
           '<div class="setting-row">' +
-            '<div class="setting-copy"><strong>启用语音</strong><span>关闭后卡片切换和朗读按钮都不发声</span></div>' +
+            '<div class="setting-copy"><strong>播放声音（总开关）</strong><span>统一控制朗读与对错音效，默认关闭；开启后朗读、拼写发音与音效一起生效</span></div>' +
             '<button type="button" class="switch" role="switch" aria-checked="' + (s.voice ? 'true' : 'false') +
-              '" aria-label="启用语音" data-action="toggle-voice"></button>' +
+              '" aria-label="播放声音总开关" data-action="toggle-voice"></button>' +
           '</div>' +
           '<div class="setting-row">' +
             '<div class="setting-copy"><strong>自动朗读</strong><span>每翻到一个新词时自动读一遍（拼写模块不朗读，避免泄题）</span></div>' +
@@ -3407,6 +3572,9 @@
         scrollTop: 0,
         answers: new Map(),
         groupMarks: new Map(),
+        spellInputs: new Map(),
+        spellSkipped: new Set(),
+        spellSeq: 0,
         revealed: new Set(),
         seen: new Set(),
         listOpen: false,
@@ -3447,6 +3615,7 @@
       (isGroup ? ' is-group' : '') + (prevMark === 1 ? ' prev-correct' : prevMark === 2 ? ' prev-wrong' : '');
 
     var marks = (isGroup && t.groupMarks) ? (t.groupMarks.get(no) || null) : null;
+    var spellInputs = (isSpell && t.spellInputs) ? (t.spellInputs.get(no) || []) : [];
     var markedCount = 0;
     if (marks) {
       for (var mk = 0; mk < marks.length; mk++) if (marks[mk]) markedCount++;
@@ -3458,7 +3627,7 @@
     } else if (a === 1) {
       status = '<span class="wl-status pass">' + (isSpell ? '对' : '会') + '</span>';
     } else if (a === 2) {
-      status = '<span class="wl-status fail">' + (isSpell ? '错' : '不会') + '</span>';
+      status = '<span class="wl-status fail">' + (isSpell ? (t.spellSkipped && t.spellSkipped.has(no) ? '不会' : '错') : '不会') + '</span>';
     } else if (isGroup && markedCount > 0) {
       status = '<span class="wl-status now">已判 ' + markedCount + '/' + marks.length + '</span>';
     } else if (active) {
@@ -3475,15 +3644,16 @@
         var markVal = marks ? marks[k] : 0;
         var tail = '';
         if (isSpell) {
-          if (a) {
+          if (a || markVal) {
             tail = '<span class="wp-marks">' +
-              (markVal === 1 ? '<span class="wp-mark ok">✓</span>' : markVal === 2 ? '<span class="wp-mark bad">✗</span>' : '') +
+              (markVal === 1 ? '<span class="wp-mark ok">✓</span>' : '<span class="wp-mark bad">✗</span>') +
               '</span>';
+            return '<div class="wl-phrase' + (markVal === 1 ? ' is-ok' : ' is-bad') + '"><span class="wp-no">' + num + '</span>' +
+              '<span class="wp-zh">' + esc(ph.e) + '</span>' + tail + '</div>' +
+              '<div class="sp-cmp-line">' + spellCompareHtml(spellInputs[k] || '', ph.w, false) + '</div>';
           }
           return '<div class="wl-phrase"><span class="wp-no">' + num + '</span>' +
-            '<span class="wp-zh">' + esc(ph.e) + '</span>' +
-            (showEnglish ? '<span class="wp-arrow">→</span><span class="wp-en">' + esc(ph.w) + '</span>' : '') +
-            tail + '</div>';
+            '<span class="wp-zh">' + esc(ph.e) + '</span></div>';
         }
         if (isRecite) {
           return '<div class="wl-phrase"><span class="wp-no">' + num + '</span><span class="wp-en">' + esc(ph.w) + '</span>' +
@@ -3520,7 +3690,8 @@
         '</div>' +
         '<div class="wl-meaning' + (showMeaning ? '' : ' is-blank') + '">' +
           (showMeaning ? esc(item.e || '（无释义）') : '释义已隐藏') +
-        '</div>';
+        '</div>' +
+        (isSpell && a ? '<div class="sp-cmp-line">' + spellCompareHtml(spellInputs[0] || '', item.w, false) + '</div>' : '');
     }
 
     return '<div class="' + cls + '" data-task="select" data-idx="' + i + '" role="button" tabindex="-1" aria-current="' + (active ? 'true' : 'false') + '">' +
@@ -3547,13 +3718,30 @@
             (phrases.length > 1 ? ('英文 ' + (k + 1)) : '输入英文拼写') + '">';
         }).join('');
         actions = '<div class="spell-box"><div class="spell-inputs">' + inputs + '</div>' +
-          '<button type="button" class="btn btn-primary btn-sm" data-task="spell-submit">提交 <span class="kbd">Enter</span></button></div>';
+          '<button type="button" class="btn btn-primary btn-sm" data-task="spell-submit">提交 <span class="kbd">Enter</span></button>' +
+          '<button type="button" class="btn btn-fail btn-sm" data-task="spell-skip">不会 <span class="kbd">N</span></button></div>';
       } else {
-        actions = '<div class="spell-result ' + (a === 1 ? 'ok' : 'bad') + '">' + (a === 1 ? '拼写正确' : '拼写有误') + '</div>';
+        var skipped = !!(t.spellSkipped && t.spellSkipped.has(item.no));
+        var verdict = a === 1 ? '拼写正确' : (skipped ? '不会 · 拼写有误' : '拼写有误');
+        var vals = (t.spellInputs && t.spellInputs.get(item.no)) || [];
+        var bottomCmp = '';
+        if (isGroup) {
+          var gm2 = t.groupMarks.get(item.no) || [];
+          var gOk = 0;
+          for (var gk = 0; gk < gm2.length; gk++) if (gm2[gk] === 1) gOk++;
+          bottomCmp = '<span class="spell-wait-note">对 ' + gOk + ' / ' + gm2.length + ' · 逐条对照见上方各行</span>';
+        } else {
+          bottomCmp = spellCompareHtml(vals[0] || '', item.w, true);
+        }
+        actions = '<div class="spell-after">' +
+          '<div class="spell-after-top"><span class="spell-result ' + (a === 1 ? 'ok' : 'bad') + '">' + verdict + '</span>' +
+            '<span class="spell-wait-note">' + (t.lock ? (state.settings.voice ? '语音播完后自动进入下一词…' : '未开声音 · 稍候自动进入下一词…') : '我的拼写 vs 标准拼写') + '</span></div>' +
+          bottomCmp +
+        '</div>';
       }
       currentHtml = '<div class="task-bar-current"><span class="bar-label">拼写</span>' +
         '<strong class="bar-cn">' + (isGroup ? '看释义拼写 ' + orderedPhrases(t, item).length + ' 个词组' : esc(item.e || '')) + '</strong>' +
-        (a === 1 ? '<span class="bar-flag pass">已答 · 对</span>' : a === 2 ? '<span class="bar-flag fail">已答 · 错</span>' : '') +
+        (a === 1 ? '<span class="bar-flag pass">已答 · 对</span>' : (a === 2 ? '<span class="bar-flag fail">' + ((t.spellSkipped && t.spellSkipped.has(item.no)) ? '已答 · 不会' : '已答 · 错') + '</span>' : '')) +
         '</div>';
     } else {
       if (isRecite) {
@@ -3633,7 +3821,7 @@
     }
     var foot;
     if (isSpell) {
-      foot = '<span><span class="kbd">Enter</span> 提交拼写</span><span><span class="kbd">↑</span> <span class="kbd">↓</span> 选词</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻页</span><span><span class="kbd">Esc</span> 退出</span>';
+      foot = '<span><span class="kbd">Enter</span> 提交拼写</span><span><span class="kbd">N</span> 不会</span><span><span class="kbd">↑</span> <span class="kbd">↓</span> 选词</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻页</span><span><span class="kbd">Esc</span> 退出</span>';
     } else if (isRecite) {
       foot = '<span><span class="kbd">↑</span> <span class="kbd">↓</span> 选词</span><span><span class="kbd">←</span> <span class="kbd">→</span> 翻页</span><span><span class="kbd">Enter</span> 完成</span><span><span class="kbd">Esc</span> 退出</span>';
     } else {
@@ -3912,6 +4100,7 @@
     var arr = groupMarksOf(t, no, len);
     arr[kk] = (value === 2) ? 2 : 1;
     t.idx = i;
+    playJudgeSfx(value !== 2);
     if (completeGroupIfDone(t, no, i)) return;
     paintTask();
   }
@@ -3919,6 +4108,10 @@
   function gradeTask(value) {
     var t = App.task;
     if (!t || t.mode === 'recite' || t.lock) return;
+    if (t.mode === 'spell') {
+      if (value === 2) skipSpell(); else submitSpell();
+      return;
+    }
     var no = t.ids[t.idx];
     var item = ITEM_MAP.get(no);
     if (t.mode === 'test' && isGroupItem(item) && !t.answers.has(no)) {
@@ -3931,10 +4124,12 @@
       }
       if (target === -1) return;
       arr[target] = (value === 2) ? 2 : 1;
+      playJudgeSfx(value !== 2);
       if (completeGroupIfDone(t, no, t.idx)) return;
       paintTask();
       return;
     }
+    playJudgeSfx(value !== 2);
     applyGrade(no, value);
   }
 
@@ -3977,6 +4172,92 @@
     return !!spellAnswers(word)[n];
   }
 
+  function levenshteinMatrix(a, b) {
+    var m = a.length, n = b.length, d = [], i, j;
+    for (i = 0; i <= m; i++) { d[i] = [i]; }
+    for (j = 0; j <= n; j++) { d[0][j] = j; }
+    for (i = 1; i <= m; i++) {
+      for (j = 1; j <= n; j++) {
+        var cost = a[i - 1].toLowerCase() === b[j - 1].toLowerCase() ? 0 : 1;
+        d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      }
+    }
+    return d;
+  }
+
+  /* 选择最适合对照的标准拼写（括号/斜杠等可接受的变体优先匹配用户输入） */
+  function bestSpellTarget(input, stdWord) {
+    var raw = String(stdWord || '');
+    var cands = [raw];
+    var noParen = raw.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+    var base = raw.split('(')[0].trim();
+    var slashBase = base.split('/')[0].trim();
+    [noParen, base, slashBase].forEach(function (c) {
+      if (c && cands.indexOf(c) < 0) cands.push(c);
+    });
+    var un = spellNormalize(input);
+    var best = raw, bestD = Infinity;
+    for (var k = 0; k < cands.length; k++) {
+      var cn = spellNormalize(cands[k]);
+      var d = un === cn ? 0 : levenshteinMatrix(un, cn).pop().pop();
+      if (d < bestD) { bestD = d; best = cands[k]; }
+    }
+    return best;
+  }
+
+  /* 对齐后逐字符标绿（正确）/ 标红（错字、多字、漏字） */
+  function spellDiffChars(userText, stdText) {
+    var u = String(userText == null ? '' : userText);
+    var s = String(stdText == null ? '' : stdText);
+    if (!u.trim()) {
+      return { u: [], s: s.split('').map(function (ch) { return { ch: ch, ok: false }; }) };
+    }
+    var d = levenshteinMatrix(u, s);
+    var i = u.length, j = s.length;
+    var uOut = [], sOut = [];
+    while (i > 0 || j > 0) {
+      if (i > 0 && j > 0 && u[i - 1].toLowerCase() === s[j - 1].toLowerCase()) {
+        uOut.push({ ch: u[i - 1], ok: true });
+        sOut.push({ ch: s[j - 1], ok: true });
+        i--; j--;
+      } else if (i > 0 && j > 0 && d[i][j] === d[i - 1][j - 1] + 1) {
+        uOut.push({ ch: u[i - 1], ok: false });
+        sOut.push({ ch: s[j - 1], ok: false });
+        i--; j--;
+      } else if (j > 0 && (i === 0 || d[i][j] === d[i][j - 1] + 1)) {
+        uOut.push({ ch: '·', ok: false, miss: true });
+        sOut.push({ ch: s[j - 1], ok: false });
+        j--;
+      } else {
+        uOut.push({ ch: u[i - 1], ok: false });
+        i--;
+      }
+    }
+    uOut.reverse(); sOut.reverse();
+    return { u: uOut, s: sOut };
+  }
+
+  function spellCharsHtml(list) {
+    var h = '';
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      if (!c.ch) continue;
+      h += '<span class="sc-char ' + (c.ok ? 'sc-ok' : 'sc-bad') + (c.miss ? ' sc-miss' : '') + '">' + esc(c.ch) + '</span>';
+    }
+    return h;
+  }
+
+  function spellCompareHtml(userText, stdText, compact) {
+    var target = bestSpellTarget(userText, stdText);
+    var diff = spellDiffChars(userText, target);
+    var uHtml = spellCharsHtml(diff.u) || '<span class="sc-empty">（未输入）</span>';
+    var sHtml = spellCharsHtml(diff.s);
+    return '<div class="spell-compare' + (compact ? ' compact' : '') + '">' +
+      '<div class="sc-line"><span class="sc-label">你的拼写</span><span class="sc-chars">' + uHtml + '</span></div>' +
+      '<div class="sc-line"><span class="sc-label">标准拼写</span><span class="sc-chars">' + sHtml + '</span></div>' +
+      '</div>';
+  }
+
   function submitSpell() {
     var t = App.task;
     if (!t || t.mode !== 'spell' || t.lock) return;
@@ -3984,24 +4265,80 @@
     if (!item) return;
     var inputs = $$('#task-layer .spell-input');
     if (!inputs.length) return;
-    var phrases = isGroupItem(item) ? orderedPhrases(t, item) : [item];
+    var values = [];
     var any = false;
-    var ok = true;
-    var marks = [];
-    for (var k = 0; k < phrases.length; k++) {
+    for (var k = 0; k < inputs.length; k++) {
       var v = inputs[k] ? inputs[k].value : '';
+      values.push(v);
       if (String(v).trim()) any = true;
-      var hit = spellMatches(v, phrases[k].w);
-      if (!hit) ok = false;
-      marks.push(hit ? 1 : 2);
     }
     if (!any) {
-      toast('先输入拼写再提交', 'bad');
+      toast('先输入拼写再提交（或点「不会」）', 'bad');
       if (inputs[0]) inputs[0].focus();
       return;
     }
-    if (isGroupItem(item)) t.groupMarks.set(item.no, marks);
-    applyGrade(item.no, ok ? 1 : 2);
+    finishSpellJudge(t, item, values, false);
+  }
+
+  function skipSpell() {
+    var t = App.task;
+    if (!t || t.mode !== 'spell' || t.lock) return;
+    var item = currentItem();
+    if (!item) return;
+    var inputs = $$('#task-layer .spell-input');
+    var values = [];
+    for (var k = 0; k < inputs.length; k++) values.push(inputs[k] ? inputs[k].value : '');
+    finishSpellJudge(t, item, values, true);
+  }
+
+  /* 提交/不会后：立即显示对照与最下方对错 → 播对错音效 → 播单词语音 → 等语音播完再跳下一词 */
+  function finishSpellJudge(t, item, values, skipped) {
+    var isGroup = isGroupItem(item);
+    var phrases = isGroup ? orderedPhrases(t, item) : [item];
+    var marks = [], ok = !skipped;
+    for (var k = 0; k < phrases.length; k++) {
+      var hit = !skipped && spellMatches(values[k] || '', phrases[k].w);
+      if (!hit) ok = false;
+      marks.push(hit ? 1 : 2);
+    }
+    if (isGroup) t.groupMarks.set(item.no, marks);
+    t.spellInputs.set(item.no, values.slice());
+    if (skipped) t.spellSkipped.add(item.no); else t.spellSkipped.delete(item.no);
+    var seq = ++t.spellSeq;
+    t.answers.set(item.no, ok ? 1 : 2);
+    t.revealed.add(item.no);
+    t.lock = true;
+    paintTask();
+
+    var audioChain = playJudgeSfx(ok).then(function () {
+      if (App.task !== t || t.spellSeq !== seq || !state.settings.voice) return { ok: false, engine: 'muted' };
+      var speakText = isGroup ? phrases.map(function (p) { return p.w; }).join(', ') : item.w;
+      return speakWordAndWait(speakText);
+    });
+    var safeAudio = Promise.race([
+      audioChain.catch(function () { return { ok: false }; }),
+      new Promise(function (resolve) { setTimeout(function () { resolve({ ok: false, engine: 'timeout' }); }, 16000); })
+    ]);
+    /* 至少留出 1.2 秒看对照（无声/音频失败时也不至于一闪而过）；有语音时主要等语音自然播完 */
+    var minDwell = new Promise(function (resolve) { setTimeout(resolve, 1200); });
+    Promise.all([safeAudio, minDwell]).then(function () {
+      if (App.task !== t || t.spellSeq !== seq) return;
+      advanceAfterSpell(t);
+    });
+  }
+
+  function advanceAfterSpell(t) {
+    t.lock = false;
+    var next = nextUnansweredInPage(t, t.idx);
+    if (next !== -1) t.idx = next;
+    paintTask();
+    if (t.autoFinish && t.answers.size === t.ids.length) { endTask(false); return; }
+    if (t.answers.size === t.ids.length && !t.warnedAll) {
+      t.warnedAll = true;
+      toast('全部作答完毕，点「完成」结束', 'good');
+    } else if (next === -1) {
+      toast('本页已答完，点「下一页」继续', 'good');
+    }
   }
 
   function tryFinishTask() {
@@ -4097,6 +4434,7 @@
       return;
     }
     if (act === 'spell-submit') { submitSpell(); return; }
+    if (act === 'spell-skip') { skipSpell(); return; }
     if (act === 'finish') { tryFinishTask(); return; }
   }
 
@@ -4449,7 +4787,7 @@
           if (!state.settings.voice) stopSpeech();
           touch();
           viewSettings();
-          toast(state.settings.voice ? '语音已开启' : '语音已关闭', 'good');
+          toast(state.settings.voice ? '声音已开启' : '声音已关闭', 'good');
           break;
         case 'toggle-autospeak':
           state.settings.autoSpeak = !state.settings.autoSpeak;
@@ -4619,6 +4957,9 @@
     getTask: function () { return App.task; },
     getRoute: function () { return parseRoute(); },
     pickStudyBatch: pickStudyBatch,
-    studyUnits: studyUnits
+    studyUnits: studyUnits,
+    playJudgeSfx: playJudgeSfx,
+    speakWordAndWait: speakWordAndWait,
+    spellCompareHtml: spellCompareHtml
   };
 })();

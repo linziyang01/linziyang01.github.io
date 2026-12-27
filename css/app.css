@@ -2882,3 +2882,47 @@ details.rec-source summary { cursor: pointer; color: var(--muted); }
   .mretest { padding: 4px 10px 4px 5px; }
   .mretest-text small { display: none; }
 }
+
+/* ============================================================
+   中译英拼写：我的拼写 vs 标准拼写 逐字符红绿对照 + 底部结果栏
+   ============================================================ */
+.sp-cmp-line { margin: 3px 0 5px; width: 100%; }
+.spell-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  max-width: 100%;
+  padding: 6px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.24);
+}
+.spell-compare.compact { padding: 0; border: 0; background: transparent; }
+.sc-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; line-height: 1.5; }
+.sc-label { flex: none; width: 52px; color: var(--muted); font-size: 10px; }
+.sc-chars { display: inline-flex; flex-wrap: wrap; gap: 1px; font-family: var(--font-mono); font-size: 13.5px; line-height: 1.45; }
+.sc-char { padding: 0 2px; border-radius: 3px; }
+.sc-ok { color: #7fe0ac; background: rgba(90, 196, 140, 0.11); }
+.sc-bad { color: #ff8f9b; background: rgba(226, 112, 126, 0.22); box-shadow: inset 0 -1.5px 0 #f08f9c; font-weight: 700; }
+.sc-miss { opacity: 0.85; }
+.sc-empty { color: #ff8f9b; font-size: 12px; font-weight: 600; }
+.spell-after {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 230px;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+}
+.spell-after-top { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.spell-wait-note { color: var(--muted); font-size: 10px; }
+.spell-box .btn-fail { white-space: nowrap; }
+@media (max-width: 700px) {
+  .spell-after { width: 100%; min-width: 0; }
+  .spell-after .sc-chars { font-size: 12.5px; }
+  .spell-wait-note { white-space: normal; }
+}
