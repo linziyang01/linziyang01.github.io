@@ -2,7 +2,7 @@
    文件实体存放在 vault/ 目录下，随 GitHub Pages 一起部署，所有人可见。 */
 window.VAULT_MANIFEST = {
   "version": 1,
-  "updatedAt": "2026-12-27 13:00",
+  "updatedAt": "2026-12-27 13:01",
   "files": [
     {
       "path": "welcome.md",

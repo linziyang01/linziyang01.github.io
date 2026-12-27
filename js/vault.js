@@ -541,7 +541,11 @@
     if (heads.length < 2) return '';
     var links = heads.map(function (h) {
       var tag = h.tagName.toLowerCase();
-      return '<button type="button" class="vt-toc-link is-' + tag + '" data-vt-scroll="' + esc(h.id) + '">' + esc(h.textContent) + '</button>';
+      /* 克隆后去掉 KaTeX 隐藏的 MathML 副本，避免目录文字把公式重复两遍 */
+      var tmp = h.cloneNode(true);
+      $$('.katex-mathml', tmp).forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); });
+      var label = String(tmp.textContent || '').replace(/\s+/g, ' ').trim();
+      return '<button type="button" class="vt-toc-link is-' + tag + '" data-vt-scroll="' + esc(h.id) + '">' + esc(label) + '</button>';
     }).join('');
     return '<div class="vt-toc-card panel"><div class="vt-toc-title">本文目录</div>' + links + '</div>';
   }
