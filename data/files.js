@@ -2,7 +2,7 @@
    文件实体存放在 vault/ 目录下，随 GitHub Pages 一起部署，所有人可见。 */
 window.VAULT_MANIFEST = {
   "version": 1,
-  "updatedAt": "2026-12-27 12:55",
+  "updatedAt": "2026-12-27 13:00",
   "files": [
     {
       "path": "welcome.md",
@@ -13,6 +13,16 @@ window.VAULT_MANIFEST = {
       "mtime": "2026-12-27 12:54",
       "title": "欢迎使用文件库",
       "excerpt": "这里是 3500 词计划 的站内文件库：文件直接存放在网站的 vault/ 目录中，随网页一起发布到 GitHub Pages，任何人访问本网页都能浏览和下载，不需要后端服务器。"
+    },
+    {
+      "path": "文化课答疑_文字记录导出.md",
+      "name": "文化课答疑_文字记录导出.md",
+      "dir": "",
+      "ext": "md",
+      "size": 119013,
+      "mtime": "2026-12-27 13:00",
+      "title": "文化课答疑 — 对话文字记录导出",
+      "excerpt": "- 来源平台：千问网页版（chat.qwen.ai）「项目 → 文化课答疑」"
     },
     {
       "path": "examples/derivative-notes.md",
