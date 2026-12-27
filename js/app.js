@@ -319,6 +319,7 @@
     learn: ['现斩现学', '学习'],
     review: ['复习单词', '学习'],
     exam: ['期末测试', '学习'],
+    files: ['文件库', '资料'],
     slash: ['斩！', '学习'],
     recite: ['背生词', '学习'],
     reslash: ['重斩生词', '学习'],
@@ -1440,6 +1441,7 @@
     learn: viewLearnIntro,
     review: viewReviewIntro,
     exam: viewExamIntro,
+    files: function (params) { if (window.VaultPage) window.VaultPage.render(params); },
     slash: viewSlashIntro,
     recite: viewReciteIntro,
     reslash: viewReslashIntro,
@@ -1752,6 +1754,12 @@
           (a.reviewedToday && a.reviewedToday.size ? ' · 今日已复习 ' + fmtNum(a.reviewedToday.size) : '') + '</p>' +
       '</section>' +
 
+      '<a class="vault-banner" href="#/files" aria-label="打开文件库存储与浏览">' +
+        '<span class="vault-banner-ico"><svg class="ic"><use href="#i-folder"></use></svg></span>' +
+        '<span class="vault-banner-copy"><strong>文件库 · 资料存储与在线浏览</strong><small>支持 Markdown 与 LaTeX 公式渲染 · 共 ' + ((window.VAULT_MANIFEST && window.VAULT_MANIFEST.files) ? window.VAULT_MANIFEST.files.length : 0) + ' 个文件</small></span>' +
+        '<span class="vault-banner-go">进入文件库<svg class="ic"><use href="#i-arrow"></use></svg></span>' +
+      '</a>' +
+
       '<section class="hero">' +
         '<div class="panel progress-panel">' +
           '<div class="ring-wrap">' +
@@ -1801,6 +1809,7 @@
         actionCard('#/wordbook', 'i-book', 'green', '生词本', fmtNum(unslashed) + ' 条，查看/管理') +
         actionCard('#/slashed', 'i-check', 'red', '已斩列表', fmtNum(slashed) + ' 条，查看/管理') +
         actionCard('#/records', 'i-chart', '', '学习记录', '四大类 · 日期 · 记录') +
+        actionCard('#/files', 'i-folder', 'cyan', '文件库', 'Markdown / LaTeX 在线浏览') +
       '</section>' +
 
       '<div class="section-head"><h2>最近动态</h2><a href="#/records">全部记录<svg class="ic"><use href="#i-arrow"></use></svg></a></div>' +

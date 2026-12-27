@@ -1,0 +1,32 @@
+\documentclass{article}
+\usepackage{amsmath, amssymb}
+\title{LaTeX 数学公式示例}
+
+\begin{document}
+\section{二次方程求根公式}
+一元二次方程 $ax^2 + bx + c = 0$（其中 $a \neq 0$）的判别式为 $\Delta = b^2 - 4ac$。
+当 $\Delta \geq 0$ 时，求根公式为：
+$$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$
+
+\section{高斯积分与欧拉恒等式}
+下面是对齐环境的多行公式：
+\begin{align*}
+I &= \int_{-\infty}^{\infty} e^{-x^2}\,dx \\
+I^2 &= \int_{-\infty}^{\infty}\int_{-\infty}^{\infty} e^{-(x^2+y^2)}\,dx\,dy = \pi
+\end{align*}
+因此 $I = \sqrt{\pi}$。欧拉恒等式写作 $e^{i\pi} + 1 = 0$。
+
+\section{矩阵与行列式}
+一个三阶矩阵示例：
+\[
+M = \begin{pmatrix}
+1 & 0 & 0 \\
+0 & 2 & 1 \\
+0 & -1 & 2
+\end{pmatrix}, \qquad \det(M) = 5
+\]
+
+\section{概率与期望}
+若随机变量 $X \sim N(\mu, \sigma^2)$，其概率密度函数为：
+$$f(x) = \frac{1}{\sqrt{2\pi}\,\sigma}\exp\left(-\frac{(x-\mu)^2}{2\sigma^2}\right)$$
+\end{document}
