@@ -326,6 +326,9 @@
     phrases: ['词组专练', '词库'],
     wordbook: ['生词本', '词库'],
     slashed: ['已斩列表', '词库'],
+    'wrong-rank': ['错词榜', '词库'],
+    'wrong-book': ['错词本', '词库'],
+    'mistake-book': ['错题本', '词库'],
     records: ['学习记录', '数据'],
     export: ['导出生词', '数据'],
     settings: ['设置', '数据']
@@ -393,13 +396,52 @@
   function dateNo(date) { return String(date || '').replace(/-/g, ''); }
   function dateId(date) { return 'D' + dateNo(date); }
 
-  function shuffle(arr) {
+  var lastRngSeed = 0;
+
+  /* 每次调用都产生一个全新的 32 位种子（优先用 crypto 随机，且保证绝不与上一次重复） */
+  function nextSeed() {
+    var s = 0;
+    try {
+      if (typeof window !== 'undefined' && window.crypto && window.crypto.getRandomValues) {
+        var u = new Uint32Array(1);
+        window.crypto.getRandomValues(u);
+        s = u[0] >>> 0;
+      }
+    } catch (e) { s = 0; }
+    if (!s) s = ((Date.now() & 0xffffffff) ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+    if (s === lastRngSeed) s = (s + 0x9E3779B9) >>> 0;
+    lastRngSeed = s;
+    return s;
+  }
+
+  /* Mulberry32 可复现伪随机发生器 */
+  function mulberry32(seed) {
+    var a = (seed >>> 0);
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /* 用指定种子对整组做一次 Fisher-Yates 洗牌（洗牌后的序列按顺序分页，绝不逐页单独洗） */
+  function shuffleWithSeed(arr, seed) {
+    seed = (seed >>> 0) || nextSeed();
+    lastRngSeed = seed;
+    var rnd = mulberry32(seed);
     var a = arr.slice();
     for (var i = a.length - 1; i > 0; i--) {
-      var j = Math.floor(Math.random() * (i + 1));
+      var j = Math.floor(rnd() * (i + 1));
       var t = a[i]; a[i] = a[j]; a[j] = t;
     }
+    shuffleWithSeed.lastSeed = seed;
     return a;
+  }
+
+  function shuffle(arr) {
+    return shuffleWithSeed(arr, nextSeed());
   }
   function sample(arr, n) { return shuffle(arr).slice(0, Math.min(n, arr.length)); }
 
@@ -473,6 +515,8 @@
     slashed: new Set(),
     unslashed: new Set(),
     recited: new Set(),
+    wrongBook: new Set(),
+    mistakeBook: {},
     records: [],
     settings: { voice: false, voiceOffDefault: true, rate: 1, autoSpeak: true, onlineAudio: true, book: 'main', reviewDays: DEFAULT_REVIEW_DAYS.slice(), flows: defaultFlows() }
   };
@@ -500,6 +544,82 @@
     return o;
   }
 
+  function defaultPracticeModules() {
+    return [
+      { id: 'pm1', type: 'en2zh', finalVerdict: false, retestEnabled: true, retestErrorRate: 30, retestMax: 2, retestScope: 'wrong' },
+      { id: 'pm2', type: 'zh2en', finalVerdict: false, retestEnabled: true, retestErrorRate: 40, retestMax: 1, retestScope: 'wrong' }
+    ];
+  }
+
+  function normalizePracticeFlow(raw) {
+    if (!Array.isArray(raw)) return defaultPracticeModules();
+    var valid = raw.filter(function (m) {
+      return m && typeof m === 'object' && (m.type === 'en2zh' || m.type === 'zh2en' || m.type === 'recite');
+    });
+    if (!valid.length) return defaultPracticeModules();
+    return normalizeModules(JSON.parse(JSON.stringify(valid)));
+  }
+
+  function practiceModules() {
+    if (!Array.isArray(state.settings.practiceFlow) || !state.settings.practiceFlow.length) {
+      state.settings.practiceFlow = defaultPracticeModules();
+    }
+    return state.settings.practiceFlow;
+  }
+
+  function defaultWrongAuto() {
+    return {
+      wbEnabled: true, wbMinWrong: 2, wbMinRate: 50, wbOp: 'and', wbAutoRemove: false,
+      mbEnabled: true, mbMinWrong: 2, mbMinRate: 0, mbOp: 'and'
+    };
+  }
+
+  function normalizeWrongAuto(raw) {
+    var d = defaultWrongAuto();
+    var r = (raw && typeof raw === 'object') ? raw : {};
+    return {
+      wbEnabled: r.wbEnabled !== undefined ? !!r.wbEnabled : d.wbEnabled,
+      wbMinWrong: clampInt(r.wbMinWrong, 1, 999, d.wbMinWrong),
+      wbMinRate: clampInt(r.wbMinRate, 0, 100, d.wbMinRate),
+      wbOp: r.wbOp === 'or' ? 'or' : 'and',
+      wbAutoRemove: r.wbAutoRemove === true,
+      mbEnabled: r.mbEnabled !== undefined ? !!r.mbEnabled : d.mbEnabled,
+      mbMinWrong: clampInt(r.mbMinWrong, 1, 999, d.mbMinWrong),
+      mbMinRate: clampInt(r.mbMinRate, 0, 100, d.mbMinRate),
+      mbOp: r.mbOp === 'or' ? 'or' : 'and'
+    };
+  }
+
+  function normalizeWrongSet(raw) {
+    var out = new Set();
+    var arr = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.keys(raw) : []);
+    arr.forEach(function (v) { var n = Number(v); if (isNum(n)) out.add(n); });
+    return out;
+  }
+
+  function normalizeMistakeBook(raw) {
+    var out = {};
+    var list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.keys(raw).map(function (k) { return raw[k]; }) : []);
+    list.forEach(function (e) {
+      if (!e || typeof e !== 'object') return;
+      var no = Number(e.no);
+      if (!isNum(no)) return;
+      var kind = String(e.kind || '重测');
+      var key = no + '|' + kind;
+      out[key] = {
+        key: key, no: no, kind: kind,
+        wrong: clampInt(e.wrong, 0, 999999, 0),
+        pass: clampInt(e.pass, 0, 999999, 0),
+        lastRecordId: typeof e.lastRecordId === 'string' ? e.lastRecordId : '',
+        lastDate: typeof e.lastDate === 'string' ? e.lastDate : '',
+        lastTime: typeof e.lastTime === 'string' ? e.lastTime : '',
+        addedAt: typeof e.addedAt === 'string' ? e.addedAt : (e.lastDate || ''),
+        manual: !!e.manual
+      };
+    });
+    return out;
+  }
+
   function normalizeSettings(raw) {
     var r = (raw && typeof raw === 'object') ? raw : {};
     var voiceOn = r.voiceOffDefault === true ? (r.voice === true) : false;
@@ -511,7 +631,9 @@
       onlineAudio: r.onlineAudio !== false,
       book: BOOKS[r.book] ? r.book : 'main',
       reviewDays: normalizeDefaultReviewDays(r.reviewDays),
-      flows: normalizeFlows(r.flows, r.modules)
+      flows: normalizeFlows(r.flows, r.modules),
+      practiceFlow: normalizePracticeFlow(r.practiceFlow),
+      wrongAuto: normalizeWrongAuto(r.wrongAuto)
     };
   }
 
@@ -577,6 +699,8 @@
         legacySrc: typeof r.src === 'string' ? r.src : (typeof r.legacySrc === 'string' ? r.legacySrc : ''),
         managed: !!r.managed, actions: actions,
         review: !!r.review || rawType === 'learn',
+        practice: !!r.practice,
+        modeTag: typeof r.modeTag === 'string' ? r.modeTag : '',
         legacyType: rawType === 'learn' ? 'learn' : (typeof r.legacyType === 'string' ? r.legacyType : '')
       });
     });
@@ -635,9 +759,12 @@
       managed: !!opts.managed,
       actions: (opts.actions || []).slice(0, 20),
       review: !!opts.review,
+      practice: !!opts.practice,
+      modeTag: typeof opts.modeTag === 'string' ? opts.modeTag : '',
       legacyType: opts.legacyType || ''
     };
     state.records.push(rec);
+    autoCollectFromRecord(rec);
     state.records.sort(cmpAsc);
     touch();
     return rec;
@@ -676,6 +803,8 @@
     state.slashed = new Set((SEED.slashed || []).filter(isNum));
     state.unslashed = new Set((SEED.unslashed || []).filter(isNum));
     state.recited = new Set((SEED.recited || []).filter(isNum));
+    state.wrongBook = new Set();
+    state.mistakeBook = {};
     state.records = normalizeRecords(SEED.records || []);
     state.settings = defaultSettings();
   }
@@ -694,6 +823,8 @@
       state.slashed = new Set((d.slashed || []).filter(isNum));
       state.unslashed = new Set((d.unslashed || []).filter(isNum));
       state.recited = new Set((d.recited || []).filter(isNum));
+      state.wrongBook = normalizeWrongSet(d.wrongBook);
+      state.mistakeBook = normalizeMistakeBook(d.mistakeBook);
       state.records = normalizeRecords(d.records || []);
       state.settings = normalizeSettings(d.settings || {});
       if (BOOKS[d.activeBook] && !(d.settings && d.settings.book)) state.settings.book = d.activeBook;
@@ -717,6 +848,8 @@
           slashed: Array.from(state.slashed).sort(function (a, b) { return a - b; }),
           unslashed: Array.from(state.unslashed).sort(function (a, b) { return a - b; }),
           recited: Array.from(state.recited).sort(function (a, b) { return a - b; }),
+          wrongBook: Array.from(state.wrongBook).sort(function (a, b) { return a - b; }),
+          mistakeBook: state.mistakeBook,
           records: state.records,
           settings: state.settings
         }));
@@ -728,11 +861,121 @@
 
   function touch() {
     arrangeCache = null;
+    retestStatsCache = null;
     saveState();
     updateChrome();
   }
 
   /* ----------------------------- 派生数据 ----------------------------- */
+
+  /* ---------------- 错词榜统计 / 错词本 / 错题本自动阈值 ---------------- */
+
+  var retestStatsCache = null;
+  var lastAutoCollect = { wb: 0, mb: 0, wbRemoved: 0 };
+
+  function resetAutoCollectInfo() { lastAutoCollect = { wb: 0, mb: 0, wbRemoved: 0 }; }
+
+  function takeAutoCollectText() {
+    var parts = [];
+    if (lastAutoCollect.wb > 0) parts.push('错词本 +' + lastAutoCollect.wb + ' 词');
+    if (lastAutoCollect.mb > 0) parts.push('错题本 +' + lastAutoCollect.mb + ' 条');
+    if (lastAutoCollect.wbRemoved > 0) parts.push('错词本自动移出 ' + lastAutoCollect.wbRemoved + ' 词');
+    resetAutoCollectInfo();
+    return parts.length ? ('阈值自动处理：' + parts.join('；') + '。') : '';
+  }
+
+  function kindLabelForRecord(r) {
+    if (r.review) return '复习';
+    var acts = r.actions || [];
+    if (acts.indexOf('期末测试') >= 0) return '期末测试';
+    if (r.practice || acts.indexOf('加练') >= 0) return '加练';
+    if (r.modeTag) return r.modeTag;
+    return '重测';
+  }
+
+  /* 重测统计：只看非管理的「重测通过 / 重测不会」记录；同一记录含某词计一次结果。
+     加练记在背生词里（practice:true），不计入重测错误率。 */
+  function computeRetestStats() {
+    if (retestStatsCache) return retestStatsCache;
+    var byItem = new Map();
+    var byKind = new Map();
+    state.records.forEach(function (r) {
+      if (r.managed || (r.type !== 'retest_pass' && r.type !== 'retest_fail')) return;
+      var pass = r.type === 'retest_pass';
+      var kind = kindLabelForRecord(r);
+      r.ids.forEach(function (no) {
+        if (!ITEM_MAP.has(no)) return;
+        var it = byItem.get(no);
+        if (!it) { it = { pass: 0, fail: 0, total: 0, rate: 0 }; byItem.set(no, it); }
+        if (pass) it.pass++; else it.fail++;
+        it.total++;
+        var key = no + '|' + kind;
+        var kb = byKind.get(key);
+        if (!kb) { kb = { key: key, no: no, kind: kind, pass: 0, wrong: 0, total: 0, rate: 0, lastRecordId: '', lastDate: '', lastTime: '' }; byKind.set(key, kb); }
+        if (pass) kb.pass++; else {
+          kb.wrong++;
+          kb.lastRecordId = r.id;
+          kb.lastDate = r.date;
+          kb.lastTime = r.time;
+        }
+      });
+    });
+    byItem.forEach(function (v) { v.rate = v.total ? (v.fail / v.total * 100) : 0; });
+    byKind.forEach(function (v) { v.total = v.pass + v.wrong; v.rate = v.total ? (v.wrong / v.total * 100) : 0; });
+    retestStatsCache = { byItem: byItem, byKind: byKind };
+    return retestStatsCache;
+  }
+
+  function hitThreshold(wrong, rate, minWrong, minRate, op) {
+    if (wrong <= 0) return false;
+    var a = wrong >= minWrong;
+    var b = rate >= minRate;
+    return op === 'or' ? (a || b) : (a && b);
+  }
+
+  function autoCollectFromRecord(rec) {
+    if (!rec || rec.managed || (rec.type !== 'retest_pass' && rec.type !== 'retest_fail')) return;
+    retestStatsCache = null;
+    var cfg = state.settings.wrongAuto || defaultWrongAuto();
+    var st = computeRetestStats();
+    var kind = kindLabelForRecord(rec);
+
+    rec.ids.forEach(function (no) {
+      var ws = st.byItem.get(no);
+      if (ws && cfg.wbEnabled && hitThreshold(ws.fail, ws.rate, cfg.wbMinWrong, cfg.wbMinRate, cfg.wbOp)) {
+        if (!state.wrongBook.has(no)) { state.wrongBook.add(no); lastAutoCollect.wb++; }
+      }
+      if (cfg.wbAutoRemove && rec.type === 'retest_pass' && state.wrongBook.has(no)) {
+        state.wrongBook.delete(no);
+        lastAutoCollect.wbRemoved++;
+      }
+
+      var key = no + '|' + kind;
+      var ks = st.byKind.get(key);
+      var inBook = Object.prototype.hasOwnProperty.call(state.mistakeBook, key);
+      if (inBook) {
+        var e = state.mistakeBook[key];
+        if (ks) { e.wrong = ks.wrong; e.pass = ks.pass; if (rec.type === 'retest_fail') { e.lastRecordId = rec.id; e.lastDate = rec.date; e.lastTime = rec.time; } }
+      } else if (ks && cfg.mbEnabled && hitThreshold(ks.wrong, ks.rate, cfg.mbMinWrong, cfg.mbMinRate, cfg.mbOp)) {
+        state.mistakeBook[key] = {
+          key: key, no: no, kind: kind, manual: false,
+          wrong: ks.wrong, pass: ks.pass,
+          lastRecordId: ks.lastRecordId || rec.id,
+          lastDate: ks.lastDate || rec.date,
+          lastTime: ks.lastTime || rec.time,
+          addedAt: rec.date + ' ' + rec.time
+        };
+        lastAutoCollect.mb++;
+      }
+    });
+  }
+
+  function mistakeKeysFor(no) {
+    var out = [];
+    var mb = state.mistakeBook || {};
+    Object.keys(mb).forEach(function (k) { if (mb[k] && mb[k].no === no) out.push(k); });
+    return out;
+  }
 
   /* 复习只认「背生词」记录本身（含旧版 learn）：每个词以最近一次真正背生词的日期为起点，
      按 1 / 2 / 3 / 5 / 7 … 天计算到期。复习记录（review）和管理记录不参与排期，
@@ -740,6 +983,7 @@
      当天的待复习集合中划掉，避免复习完仍反复提示「今日待复习」。 */
   function isStudyAnchor(r) {
     if (!r || r.managed || r.type !== 'recite') return false;
+    if (r.practice) return false;
     if (r.review && r.legacyType !== 'learn') return false;
     return true;
   }
@@ -1448,6 +1692,9 @@
     phrases: viewPhrases,
     wordbook: viewWordbook,
     slashed: viewSlashed,
+    'wrong-rank': viewWrongRank,
+    'wrong-book': viewWrongBook,
+    'mistake-book': viewMistakeBook,
     records: viewRecords,
     export: viewExport,
     settings: viewSettings
@@ -1627,6 +1874,10 @@
           }).join('') + '</div>' : '') +
         (opts.note ? '<div class="result-note">' + opts.note + '</div>' : '') +
         '<div class="result-actions">' + (opts.actions || []).map(function (a) {
+          if (a.action) {
+            return '<button type="button" class="btn ' + (a.primary ? 'btn-primary' : 'btn-ghost') + '" data-action="' + a.action + '">' +
+              esc(a.label) + '</button>';
+          }
           return '<a class="btn ' + (a.primary ? 'btn-primary' : 'btn-ghost') + '" href="' + a.href + '">' +
             esc(a.label) + '</a>';
         }).join('') + '</div>' +
@@ -1736,6 +1987,7 @@
     var recentHtml = recent.length ? recent.map(function (r) {
       var uniq = r.ids.length;
       var tags = (r.managed ? ' · 管理' : '') + (r.review ? ' · 复习' : '') +
+        (isPracticeRecord(r) ? ' · 加练' : '') +
         (r.actions && r.actions.indexOf('期末测试') >= 0 ? ' · 期末测试' : '');
       return '<a class="recent-row" href="#/records/' + r.type + '/' + r.date + '/' + encodeURIComponent(r.id) + '">' +
         badge(r.type) +
@@ -1808,6 +2060,9 @@
         (anyBookHasGroups() ? actionCard('#/phrases', 'i-grid', 'cyan', '词组专练', '相似词组捆绑打乱测试') : '') +
         actionCard('#/wordbook', 'i-book', 'green', '生词本', fmtNum(unslashed) + ' 条，查看/管理') +
         actionCard('#/slashed', 'i-check', 'red', '已斩列表', fmtNum(slashed) + ' 条，查看/管理') +
+        actionCard('#/wrong-rank', 'i-chart', 'red', '错词榜', '按重测错误率排序') +
+        actionCard('#/wrong-book', 'i-book', 'blue', '错词本', fmtNum(state.wrongBook.size) + ' 词 · 阈值自动加入') +
+        actionCard('#/mistake-book', 'i-clip', 'cyan', '错题本', '按题型收录错题明细') +
         actionCard('#/records', 'i-chart', '', '学习记录', '四大类 · 日期 · 记录') +
         actionCard('#/files', 'i-folder', 'cyan', '文件库', 'Markdown / LaTeX 在线浏览') +
       '</section>' +
@@ -2140,22 +2395,40 @@
     if (state.slashed.has(no)) out += '<span class="status-chip slash">已斩</span>';
     if (state.unslashed.has(no)) out += '<span class="status-chip book">生词本</span>';
     if (state.recited.has(no)) out += '<span class="status-chip recited">已背</span>';
+    if (state.wrongBook && state.wrongBook.has(no)) out += '<span class="status-chip wrongbook">错词本</span>';
+    if (state.mistakeBook && mistakeInBook(no)) out += '<span class="status-chip mistakebook">错题本</span>';
     if (!out) out = '<span class="status-chip new">新词</span>';
     return out;
   }
 
-  function manageButtonsHtml(no) {
+  function mistakeInBook(no) { return mistakeKeysFor(no).length > 0; }
+
+  function manageButtonsHtml(no, opts) {
     var inBook = state.unslashed.has(no);
     var inSlash = state.slashed.has(no);
     var inRec = state.recited.has(no);
-    return '<button type="button" class="mbtn' + (inBook ? ' is-on' : '') + '" data-action="manage" data-no="' + no +
+    var inWB = state.wrongBook.has(no);
+    var inMB = mistakeInBook(no);
+    var showRetest = !(opts && opts.showRetest === false);
+    return '<div class="mb-row">' +
+      '<button type="button" class="mbtn' + (inBook ? ' is-on' : '') + '" data-action="manage" data-no="' + no +
         '" data-op="' + (inBook ? 'out-book' : 'to-book') + '">' + (inBook ? '移出生词本' : '移入生词本') + '</button>' +
       '<button type="button" class="mbtn' + (inSlash ? ' is-on' : '') + '" data-action="manage" data-no="' + no +
         '" data-op="' + (inSlash ? 'unslash' : 'slash') + '">' + (inSlash ? '取消斩' : '斩') + '</button>' +
       '<span class="mseg">' +
         '<button type="button" class="mbtn mbtn-half' + (inRec ? ' is-on' : '') + '" data-action="manage" data-no="' + no + '" data-op="recited">已背</button>' +
         '<button type="button" class="mbtn mbtn-half' + (!inRec ? ' is-on' : '') + '" data-action="manage" data-no="' + no + '" data-op="unrecited">未背</button>' +
-      '</span>';
+      '</span></div>' +
+      '<div class="mb-row mb-row-sub">' +
+      '<button type="button" class="mbtn mbtn-wb' + (inWB ? ' is-on' : '') + '" data-action="manage" data-no="' + no +
+        '" data-op="' + (inWB ? 'out-wrongbook' : 'to-wrongbook') + '">' + (inWB ? '移出错词本' : '移入错词本') + '</button>' +
+      '<button type="button" class="mbtn mbtn-mb' + (inMB ? ' is-on' : '') + '" data-action="manage" data-no="' + no +
+        '" data-op="' + (inMB ? 'out-mistake' : 'to-mistake') + '">' + (inMB ? '移出错题本' : '加入错题本') + '</button>' +
+      (showRetest
+        ? '<button type="button" class="mbtn mbtn-go" data-action="retest-one" data-no="' + no + '" title="单独重测此词">重测</button>' +
+          '<button type="button" class="mbtn mbtn-go mbtn-prac" data-action="practice-one" data-no="' + no + '" title="按加练流程练习此词">加练</button>'
+        : '') +
+      '</div>';
   }
 
   function itemBriefHtml(it) {
@@ -2172,25 +2445,27 @@
       '<div class="m-meaning">' + esc(it.e) + '</div>';
   }
 
-  function manageRowHtml(it) {
+  function manageRowHtml(it, opts) {
     var search = (it.w + ' ' + it.e + ' ' + (it.phrases ? it.phrases.map(function (p) { return p.w + ' ' + p.e; }).join(' ') : '')).toLowerCase();
+    var infoExtra = (opts && opts.infoExtra) ? (typeof opts.infoExtra === 'function' ? opts.infoExtra(it.no) : String(opts.infoExtra)) : '';
     return '<div class="manage-row" data-no="' + it.no + '" data-search="' + esc(search) + '">' +
-      '<div class="manage-info">' + itemBriefHtml(it) + '</div>' +
+      '<div class="manage-info">' + infoExtra + itemBriefHtml(it) + '</div>' +
       '<div class="manage-side">' +
         '<div class="manage-tags">' + itemBadgesHtml(it.no) + '</div>' +
-        '<div class="manage-btns">' + manageButtonsHtml(it.no) + '</div>' +
+        '<div class="manage-btns">' + manageButtonsHtml(it.no, opts) + '</div>' +
       '</div>' +
     '</div>';
   }
 
-  function manageListHtml(items) {
+  function manageListHtml(items, opts) {
     if (!items.length) return '';
-    return '<div class="panel manage-panel">' +
+    var noret = !!(opts && opts.showRetest === false);
+    return '<div class="panel manage-panel"' + (noret ? ' data-noret="1"' : '') + '>' +
       '<div class="manage-toolbar">' +
         '<input type="search" id="word-search" class="search-input" placeholder="搜索单词 / 释义 / 词组…" autocomplete="off">' +
         '<span class="search-count" id="search-count">共 ' + items.length + ' 条</span>' +
       '</div>' +
-      '<div class="manage-list" id="manage-list">' + items.map(manageRowHtml).join('') + '</div>' +
+      '<div class="manage-list" id="manage-list">' + items.map(function (it) { return manageRowHtml(it, opts); }).join('') + '</div>' +
     '</div>';
   }
 
@@ -2232,7 +2507,7 @@
     setView(
       pageHead('生词本', '当前词书 ' + esc(bookName(activeBookId())) + ' · 共 ' + items.length + ' ' + unit +
         '。每个' + unit + '后面可直接管理：移出 / 移入生词本、斩 / 取消斩、标记已背 / 未背。') +
-      manageListHtml(items)
+      manageListHtml(items, { showRetest: false })
     );
     bindManageSearch();
   }
@@ -2253,7 +2528,7 @@
     setView(
       pageHead('已斩列表', '当前词书 ' + esc(bookName(activeBookId())) + ' · 共 ' + fmtNum(items.length) + ' ' + unit +
         '。可以取消斩、移入生词本或标记已背 / 未背。') +
-      manageListHtml(items)
+      manageListHtml(items, { showRetest: false })
     );
     bindManageSearch();
   }
@@ -2322,12 +2597,20 @@
     return '<div class="rec-source">来源：' + parts.join(' ') + '</div>';
   }
 
+  function isPracticeRecord(r) {
+    return !!(r && (r.practice || (r.actions && r.actions.indexOf('加练') >= 0)));
+  }
+
   function recordTagsHtml(r) {
     var tags = '';
     if (r.managed) tags += '<span class="tag tag-manage">管理记录</span>';
     if (r.review) tags += '<span class="tag tag-review">复习</span>';
+    if (isPracticeRecord(r)) tags += '<span class="tag tag-practice">加练</span>';
     if (r.legacyType === 'learn') tags += '<span class="tag tag-legacy">旧版 learn</span>';
-    if (r.actions && r.actions.length && !r.managed) tags += '<span class="tag">' + esc(r.actions.join(' / ')) + '</span>';
+    if (r.actions && r.actions.length && !r.managed) {
+      var rest = isPracticeRecord(r) ? r.actions.filter(function (a) { return a !== '加练'; }) : r.actions;
+      if (rest.length) tags += '<span class="tag">' + esc(rest.join(' / ')) + '</span>';
+    }
     return tags;
   }
 
@@ -2344,6 +2627,35 @@
     viewRecordOverview();
   }
 
+  function selBoxHtml(on, action, dataAttr, dataVal, label) {
+    return '<button type="button" class="sel-box' + (on ? ' is-on' : '') + '" role="checkbox" aria-checked="' + (on ? 'true' : 'false') +
+      '" data-action="' + action + '" ' + dataAttr + '="' + esc(dataVal) + '" aria-label="' + esc(label || '选择') + '" title="' + esc(label || '选择') + '"></button>';
+  }
+
+  function batchBarDatesHtml() {
+    return '<div class="panel batch-bar" id="batch-bar-dates">' +
+      '<div class="batch-info"><span class="batch-led"></span><span>已选 <b id="bs-date-count">0</b> 天 · 去重共 <b id="bs-date-words">0</b> 词</span><small>多选几天后一键批量练习</small></div>' +
+      '<div class="batch-ops">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="toggle-all-dates">全选本页</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="clear-sel-dates">清空</button>' +
+        '<button type="button" class="btn btn-primary btn-sm" data-action="batch-retest-dates" disabled>' + iconSvg('i-rotate') + '批量重测</button>' +
+        '<button type="button" class="btn btn-practice btn-sm" data-action="batch-practice-dates" disabled>' + iconSvg('i-layers') + '批量加练</button>' +
+      '</div></div>';
+  }
+
+  function batchBarRecsHtml() {
+    return '<div class="panel batch-bar" id="batch-bar-recs">' +
+      '<div class="batch-info"><span class="batch-led"></span><span>已选 <b id="bs-rec-count">0</b> 条 · 去重共 <b id="bs-rec-words">0</b> 词</span><small>勾选记录卡片左上角圆钮批量操作</small></div>' +
+      '<div class="batch-ops">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="toggle-all-recs">全选本日</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="clear-sel-recs">清空</button>' +
+        '<button type="button" class="btn btn-primary btn-sm" data-action="batch-retest-recs" disabled>' + iconSvg('i-rotate') + '批量重测</button>' +
+        '<button type="button" class="btn btn-practice btn-sm" data-action="batch-practice-recs" disabled>' + iconSvg('i-layers') + '批量加练</button>' +
+      '</div></div>';
+  }
+
+  function iconSvg(id) { return '<svg class="ic" aria-hidden="true"><use href="#' + id + '"></use></svg>'; }
+
   function viewRecordOverview() {
     var book = activeBookId();
     var stats = {};
@@ -2356,53 +2668,62 @@
         '<strong class="rec-cat-num">' + fmtNum(s.words) + '</strong><span class="rec-cat-unit">' + esc(bookUnit(activeBookId())) + ' · ' + s.days + ' 天</span>' +
         '<div class="rec-cat-actions">' +
           '<a class="btn btn-ghost btn-sm" href="#/records/' + t + '">查看记录</a>' +
-          (has ? '<button type="button" class="btn btn-soft btn-sm" data-action="retest-type" data-type="' + t + '">重测本类</button>' : '') +
+          (has ? '<button type="button" class="btn btn-soft btn-sm" data-action="retest-type" data-type="' + t + '">重测本类</button>' +
+                 '<button type="button" class="btn btn-practice btn-sm" data-action="practice-type" data-type="' + t + '">加练本类</button>' : '') +
         '</div>' +
       '</div>';
     }).join('');
 
     setView(
-      pageHead('学习记录', '当前词书：' + esc(bookName(book)) + '。先按四大类，再按日期，再按每条记录；每一级都可以重测。') +
+      pageHead('学习记录', '当前词书：' + esc(bookName(book)) + '。按类型 → 日期（每天一个对照条，支持多选天批量重测/加练）→ 每条记录（支持多选条）逐层进入。') +
       '<section class="rec-cat-grid">' + cards + '</section>' +
-      '<div class="notice" style="margin-top:16px"><svg class="ic"><use href="#i-spark"></use></svg><span>记录类型固定为：斩 / 背生词 / 重测通过 / 重测不会。复习结果记入重测两类并带「复习」标签；旧版存档导入后，learn 迁移为带「复习」标记的背生词记录，旧复习记录迁移为带「复习」标签的重测通过记录。</span></div>'
+      '<div class="notice" style="margin-top:16px">' + iconSvg('i-spark') + '<span>类型固定为四类：斩 / 背生词 / 重测通过 / 重测不会。复习记入重测两类并带「复习」标签；加练记入「背生词」并带醒目的「加练」标签（不改动已背与复习排期）。</span></div>'
     );
   }
 
   function viewRecordType(type) {
     var book = activeBookId();
+    if (App.selDatesType !== type) { App.selDates = {}; App.selDatesType = type; }
+    App.selDates = App.selDates || {};
     var recs = state.records.filter(function (r) { return r.type === type && r.book === book; }).sort(cmpAsc);
     var byDate = {};
-    recs.forEach(function (r) {
-      if (!byDate[r.date]) byDate[r.date] = [];
-      byDate[r.date].push(r);
-    });
+    recs.forEach(function (r) { (byDate[r.date] = byDate[r.date] || []).push(r); });
     var dates = Object.keys(byDate).sort().reverse();
     var totalWords = {};
     recs.forEach(function (r) { r.ids.forEach(function (no) { totalWords[no] = 1; }); });
     var totalCount = Object.keys(totalWords).length;
     var unit = bookUnit(book);
 
+    var maxCount = 0;
+    dates.forEach(function (d) {
+      var ids = {};
+      byDate[d].forEach(function (r) { r.ids.forEach(function (no) { ids[no] = 1; }); });
+      maxCount = Math.max(maxCount, Object.keys(ids).length);
+    });
+
     var listHtml;
     if (!dates.length) {
-      listHtml = emptyState({
-        icon: '#i-chart',
-        title: '「' + typeName(type) + '」还没有记录',
-        desc: '完成一次相关操作后，这里会按日期汇总。',
-        action: { href: '#/records', label: '返回四大类' }
-      });
+      listHtml = emptyState({ icon: '#i-chart', title: '「' + typeName(type) + '」还没有记录', desc: '完成一次相关操作后，这里会按日期汇总。', action: { href: '#/records', label: '返回四大类' } });
     } else {
-      listHtml = '<div class="panel date-list">' + dates.map(function (d) {
+      listHtml = batchBarDatesHtml() + '<div class="panel date-list">' + dates.map(function (d) {
         var rs = byDate[d];
         var ids = {};
         rs.forEach(function (r) { r.ids.forEach(function (no) { ids[no] = 1; }); });
-        var cnt = Object.keys(ids).length;
-        return '<div class="date-row date-row-v2">' +
+        var cnt = Object.keys(ids).length; // 每天去重后一个词数，对应一根条子
+        var w = Math.max(6, Math.round(maxCount ? (cnt / maxCount * 100) : 0));
+        var on = !!App.selDates[d];
+        return '<div class="date-row date-row-v2' + (on ? ' is-sel' : '') + '" data-date="' + esc(d) + '">' +
+          selBoxHtml(on, 'toggle-sel-date', 'data-date', d, '选择 ' + d) +
           '<a class="date-main" href="#/records/' + type + '/' + d + '">' +
             '<span class="date-day">' + esc(fmtDateCN(d)) + '<small>' + esc(relativeDays(daysBetween(d, todayISO()))) + ' · ' + esc(weekdayCN(d)) + ' · ' + dateId(d) + '</small></span>' +
+            '<span class="date-bar" title="当天去重词数 ' + cnt + '，与本类单日最高 ' + maxCount + ' 词对照"><i style="width:' + w + '%"></i></span>' +
             '<span class="date-meta"><b>' + cnt + ' ' + unit + '</b>' + rs.length + ' 条记录</span>' +
             '<svg class="ic chev"><use href="#i-arrow"></use></svg>' +
           '</a>' +
-          '<button type="button" class="btn btn-soft btn-sm" data-action="retest-date" data-type="' + type + '" data-date="' + d + '">重测当天</button>' +
+          '<div class="dr-actions">' +
+            '<button type="button" class="btn btn-soft btn-sm" data-action="retest-date" data-type="' + type + '" data-date="' + d + '">重测</button>' +
+            '<button type="button" class="btn btn-practice btn-sm" data-action="practice-date" data-type="' + type + '" data-date="' + d + '">加练</button>' +
+          '</div>' +
         '</div>';
       }).join('') + '</div>';
     }
@@ -2410,37 +2731,42 @@
     setView(
       '<div class="page-head"><div><a class="small muted" href="#/records">← 返回四大类</a>' +
         '<h1 style="margin-top:6px">' + typeName(type) + '</h1>' +
-        '<p>' + esc(bookName(book)) + ' · ' + recs.length + ' 条记录 · ' + totalCount + ' ' + unit + '</p></div>' +
-        '<div class="page-head-side">' + badge(type) +
-          (recs.length ? '<button type="button" class="btn btn-primary btn-sm" data-action="retest-type" data-type="' + type + '">' +
-            '<svg class="ic"><use href="#i-rotate"></use></svg>重测本类 · ' + totalCount + ' ' + unit + '</button>' : '') +
+        '<p>' + esc(bookName(book)) + ' · ' + recs.length + ' 条记录 · ' + totalCount + ' ' + unit + ' · 每日一条对照</p></div>' +
+        '<div class="page-head-side head-btn-group">' + badge(type) +
+          (recs.length ? '<button type="button" class="btn btn-primary btn-sm" data-action="retest-type" data-type="' + type + '">' + iconSvg('i-rotate') + '重测本类</button>' +
+                         '<button type="button" class="btn btn-practice btn-sm" data-action="practice-type" data-type="' + type + '">' + iconSvg('i-layers') + '加练本类</button>' : '') +
         '</div>' +
       '</div>' + listHtml
     );
+    if (dates.length) refreshDateSelUI();
   }
 
   function viewRecordDate(type, date) {
     var book = activeBookId();
-    var recs = state.records.filter(function (r) { return r.type === type && r.date === date && r.book === book; }).sort(cmpAsc);
+    var selKey = type + '|' + date;
+    if (App.selRecsKey !== selKey) { App.selRecs = {}; App.selRecsKey = selKey; }
+    App.selRecs = App.selRecs || {};
+    var recs = state.records.filter(function (r) { return r.type === type && r.date === date && r.book === book; }).sort(function (a, b) { return cmpAsc(a, b); });
     var ids = {};
     recs.forEach(function (r) { r.ids.forEach(function (no) { ids[no] = 1; }); });
     var count = Object.keys(ids).length;
     var unit = bookUnit(book);
     if (!recs.length) {
       setView(pageHead('记录明细', typeName(type) + ' · ' + esc(fmtDateCN(date))) +
-        emptyState({ icon: '#i-chart', title: '这一天没有记录', desc: '可能已被清理，或链接里的日期不正确。', action: { href: '#/records/' + type, label: '返回列表' } }));
+        emptyState({ icon: '#i-chart', title: '这一天没有记录', desc: '可能已被清理。', action: { href: '#/records/' + type, label: '返回列表' } }));
       return;
     }
 
     var rows = recs.map(function (r) {
-      return '<div class="rec-card">' +
+      var on = !!App.selRecs[r.id];
+      return '<div class="rec-card' + (on ? ' is-sel' : '') + '" data-rec-id="' + esc(r.id) + '">' +
         '<div class="rec-card-head">' +
-          '<div class="rec-card-title">' + badge(r.type) + recordTagsHtml(r) +
-            '<strong>' + r.ids.length + ' ' + unit + '</strong>' +
-          '</div>' +
+          '<div class="rec-card-title">' + selBoxHtml(on, 'toggle-sel-rec', 'data-id', r.id, '选择这条记录 ' + r.id) + badge(r.type) + recordTagsHtml(r) +
+            '<strong>' + r.ids.length + ' ' + unit + '</strong></div>' +
           '<div class="rec-card-actions">' +
             '<a class="btn btn-ghost btn-sm" href="#/records/' + type + '/' + date + '/' + encodeURIComponent(r.id) + '">查看词汇</a>' +
             '<button type="button" class="btn btn-soft btn-sm" data-action="retest-record" data-id="' + esc(r.id) + '">重测此条</button>' +
+            '<button type="button" class="btn btn-practice btn-sm" data-action="practice-record" data-id="' + esc(r.id) + '">加练此条</button>' +
           '</div>' +
         '</div>' +
         '<div class="rec-meta">' +
@@ -2457,13 +2783,15 @@
       '<div class="page-head"><div><a class="small muted" href="#/records/' + type + '">← 返回 ' + typeName(type) + ' 日期列表</a>' +
         '<h1 style="margin-top:6px">' + esc(fmtDateCN(date)) + '</h1>' +
         '<p>' + esc(weekdayCN(date)) + ' · ' + recs.length + ' 条记录 · ' + count + ' ' + unit + '</p></div>' +
-        '<div class="page-head-side">' + badge(type) +
-          '<button type="button" class="btn btn-primary btn-sm" data-action="retest-date" data-type="' + type + '" data-date="' + date + '">' +
-            '<svg class="ic"><use href="#i-rotate"></use></svg>重测当天 · ' + count + ' ' + unit + '</button>' +
+        '<div class="page-head-side head-btn-group">' + badge(type) +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="retest-date" data-type="' + type + '" data-date="' + date + '">' + iconSvg('i-rotate') + '重测当天 · ' + count + ' ' + unit + '</button>' +
+          '<button type="button" class="btn btn-practice btn-sm" data-action="practice-date" data-type="' + type + '" data-date="' + date + '">' + iconSvg('i-layers') + '加练当天</button>' +
         '</div>' +
       '</div>' +
+      batchBarRecsHtml() +
       '<div class="rec-list">' + rows + '</div>'
     );
+    refreshRecSelUI();
   }
 
   function viewRecordDetail(type, date, recordId) {
@@ -2479,10 +2807,10 @@
     setView(
       '<div class="page-head"><div><a class="small muted" href="#/records/' + type + '/' + date + '">← 返回 ' + esc(fmtDateCN(date)) + ' 的' + typeName(type) + '记录</a>' +
         '<h1 style="margin-top:6px;font-size:24px">记录 <span class="mono">' + esc(r.id) + '</span></h1>' +
-        '<p>' + esc(r.date) + ' ' + esc(r.time) + ' · ' + typeName(type) + ' · ' + r.ids.length + ' ' + unit + '</p></div>' +
-        '<div class="page-head-side">' + badge(r.type) + recordTagsHtml(r) +
-          '<button type="button" class="btn btn-primary btn-sm" data-action="retest-record" data-id="' + esc(r.id) + '">' +
-            '<svg class="ic"><use href="#i-rotate"></use></svg>重测此条 · ' + r.ids.length + ' ' + unit + '</button>' +
+        '<p>' + esc(r.date) + ' ' + esc(r.time) + ' · ' + typeName(type) + ' · ' + r.ids.length + ' ' + unit + (isPracticeRecord(r) ? ' · 加练记录' : '') + '</p></div>' +
+        '<div class="page-head-side head-btn-group">' + badge(r.type) + recordTagsHtml(r) +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="retest-record" data-id="' + esc(r.id) + '">' + iconSvg('i-rotate') + '重测此条</button>' +
+          '<button type="button" class="btn btn-practice btn-sm" data-action="practice-record" data-id="' + esc(r.id) + '">' + iconSvg('i-layers') + '加练此条</button>' +
         '</div>' +
       '</div>' +
       '<section class="panel rec-detail-meta">' +
@@ -2491,14 +2819,228 @@
           '<div class="kv"><dt>日期编号</dt><dd class="mono">' + dateId(r.date) + '</dd></div>' +
           '<div class="kv"><dt>开始日期</dt><dd>' + esc(r.date) + '</dd></div>' +
           '<div class="kv"><dt>开始时间</dt><dd class="mono">' + esc(r.time) + '</dd></div>' +
-          '<div class="kv"><dt>记录类型</dt><dd>' + typeName(r.type) + '</dd></div>' +
+          '<div class="kv"><dt>记录类型</dt><dd>' + typeName(r.type) + (isPracticeRecord(r) ? '（加练）' : '') + '</dd></div>' +
           '<div class="kv"><dt>涉及词数</dt><dd>' + r.ids.length + '</dd></div>' +
-          (r.actions && r.actions.length ? '<div class="kv"><dt>操作</dt><dd>' + esc(r.actions.join(' / ')) + '</dd></div>' : '') +
+          (r.actions && r.actions.length ? '<div class="kv"><dt>标签</dt><dd>' + esc(r.actions.join(' / ')) + '</dd></div>' : '') +
         '</dl>' +
         recordSourceHtml(r) +
       '</section>' +
-      '<div class="section-head"><h2>涉及的' + unit + '（可直接管理）</h2><span class="small muted">当前词书：' + esc(bookName(book)) + '</span></div>' +
-      '<div class="panel manage-panel"><div class="manage-list">' + items.map(manageRowHtml).join('') + '</div></div>'
+      '<div class="section-head"><h2>涉及的' + unit + '（可直接管理、重测或加练）</h2><span class="small muted">当前词书：' + esc(bookName(book)) + '</span></div>' +
+      '<div class="panel manage-panel"><div class="manage-list">' + items.map(function (it) { return manageRowHtml(it, { showRetest: true }); }).join('') + '</div></div>'
+    );
+  }
+
+  /* ---------------- 错词榜 / 错词本 / 错题本 ---------------- */
+
+  var rankUI = { minFail: 1, sort: 'rate', q: '' };
+
+  function wrongPagesNav(active) {
+    var wbCount = activeItems().filter(function (it) { return state.wrongBook.has(it.no); }).length;
+    var mbCount = Object.keys(state.mistakeBook || {}).filter(function (k) {
+      var e = state.mistakeBook[k]; return e && itemInBook(e.no, activeBookId());
+    }).length;
+    var tabs = [
+      ['wrong-rank', '#/wrong-rank', '错词榜', '按重测错误率'],
+      ['wrong-book', '#/wrong-book', '错词本', wbCount + ' 词'],
+      ['mistake-book', '#/mistake-book', '错题本', mbCount + ' 条']
+    ];
+    return '<div class="w-tabs">' + tabs.map(function (t) {
+      return '<a class="w-tab' + (active === t[0] ? ' is-on' : '') + '" href="' + t[1] + '"><strong>' + t[2] + '</strong><small>' + esc(t[3]) + '</small></a>';
+    }).join('') + '</div>';
+  }
+
+  function poolBtnHtml(ids, kind, label, opts) {
+    var pid = registerBatchPool(ids, label, opts || {});
+    return '<button type="button" class="btn ' + (kind === 'practice' ? 'btn-practice' : 'btn-primary') + ' btn-sm" data-action="' +
+      (kind === 'practice' ? 'practice-pool' : 'retest-pool') + '" data-pool="' + pid + '"' + (ids.length ? '' : ' disabled') + '>' +
+      iconSvg(kind === 'practice' ? 'i-layers' : 'i-rotate') + esc(label) + '</button>';
+  }
+
+  function computeRankItems() {
+    var stats = computeRetestStats().byItem;
+    var q = String(rankUI.q || '').trim().toLowerCase();
+    var minFail = Math.max(1, Number(rankUI.minFail) || 1);
+    var out = [];
+    activeItems().forEach(function (it) {
+      var s = stats.get(it.no);
+      if (!s || s.fail < minFail) return;
+      if (q) {
+        var hay = (it.w + ' ' + it.e + ' ' + it.title + ' ' + (it.phrases ? it.phrases.map(function (p) { return p.w + ' ' + p.e; }).join(' ') : '')).toLowerCase();
+        if (hay.indexOf(q) < 0) return;
+      }
+      out.push({ it: it, stat: s });
+    });
+    out.sort(function (a, b) {
+      if (rankUI.sort === 'fail') {
+        return b.stat.fail - a.stat.fail || b.stat.rate - a.stat.rate || b.stat.total - a.stat.total;
+      }
+      if (rankUI.sort === 'total') {
+        return b.stat.total - a.stat.total || b.stat.rate - a.stat.rate;
+      }
+      return b.stat.rate - a.stat.rate || b.stat.fail - a.stat.fail || b.stat.total - a.stat.total;
+    });
+    return out;
+  }
+
+  function rankListInnerHtml() {
+    var rows = computeRankItems();
+    App.rankIds = rows.map(function (r) { return r.it.no; });
+    var unit = bookUnit(activeBookId());
+    if (!rows.length) {
+      return '<div class="panel empty" style="border-radius:14px"><h2>暂无符合条件的错词</h2><p>完成「期末测试」、记录重测或复习后，会在这里按重测错误率排序。</p></div>';
+    }
+    var cap = 600;
+    var shown = rows.slice(0, cap);
+    var h = shown.map(function (r, i) {
+      var s = r.stat;
+      var pct = Math.round(s.rate * 10) / 10;
+      var rankCls = i === 0 ? ' r1' : i === 1 ? ' r2' : i === 2 ? ' r3' : '';
+      var infoExtra = '<div class="wr-stat-line">' +
+        '<span class="wr-rank' + rankCls + '">#' + (i + 1) + '</span>' +
+        '<span class="wr-rate">错误率 ' + pct.toFixed(1) + '%</span>' +
+        '<span class="wr-frac">错 ' + s.fail + ' / 共 ' + s.total + ' 次</span>' +
+        '<span class="wr-track"><i style="width:' + Math.max(3, s.rate) + '%"></i></span>' +
+        '</div>';
+      return manageRowHtml(r.it, { infoExtra: infoExtra, showRetest: true });
+    }).join('');
+    if (rows.length > cap) h += '<p class="small muted" style="padding:10px 4px">已显示前 ' + cap + ' 名（共 ' + rows.length + ' 个）；上方「重测/加练当前榜单」按钮仍包含全部 ' + rows.length + ' 个。</p>';
+    return h;
+  }
+
+  function refreshRankListOnly() {
+    var box = $('#wr-list');
+    if (box) box.innerHTML = rankListInnerHtml();
+    var cnt = $('#wr-count');
+    if (cnt) cnt.textContent = (App.rankIds || []).length + ' ' + bookUnit(activeBookId());
+    var ids = App.rankIds || [];
+    var btns = $('[data-wr-poolbar]');
+    if (btns) {
+      var label = '当前榜单 ' + ids.length + ' ' + bookUnit(activeBookId());
+      btns.innerHTML = poolBtnHtml(ids, 'retest', '重测' + label, { backHref: '#/wrong-rank', tag: '错词榜重测' }) +
+        poolBtnHtml(ids, 'practice', '加练' + label, { backHref: '#/wrong-rank' }) +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="add-rank-to-wrongbook"' + (ids.length ? '' : ' disabled') + '>全部加入错词本</button>';
+    }
+  }
+
+  function viewWrongRank() {
+    rankUI.q = '';
+    var wbTotal = activeItems().filter(function (it) { return state.wrongBook.has(it.no); }).length;
+    setView(
+      pageHead('错词榜', '按「重测错误率」从高到低排列（统计非管理的重测通过 / 重测不会记录）。点每条后面可直接管理、重测或加练。') +
+      wrongPagesNav('wrong-rank') +
+      '<div class="panel wr-toolbar">' +
+        '<div class="wr-controls">' +
+          '<label class="wr-field">最低错误次数 <input type="number" id="wr-minfail" min="1" max="999" value="' + rankUI.minFail + '"></label>' +
+          '<label class="wr-field">排序 <select id="wr-sort">' +
+            '<option value="rate">重测错误率从高到低（默认）</option>' +
+            '<option value="fail">错误次数从多到少</option>' +
+            '<option value="total">重测次数从多到少</option>' +
+          '</select></label>' +
+          '<input type="search" id="wr-q" class="search-input wr-search" placeholder="在榜单中搜索词 / 释义…" autocomplete="off">' +
+        '</div>' +
+        '<div class="wr-actions">' +
+          '<span class="wr-count-pill">当前 <b id="wr-count">' + computeRankItems().length + ' ' + bookUnit(activeBookId()) + '</b></span>' +
+          '<span data-wr-poolbar style="display:inline-flex;flex-wrap:wrap;gap:8px"></span>' +
+        '</div>' +
+      '</div>' +
+      '<div id="wr-list" class="manage-list wr-list">' + rankListInnerHtml() + '</div>'
+    );
+    refreshRankListOnly();
+    var mf = $('#wr-minfail'), stSel = $('#wr-sort'), qInp = $('#wr-q');
+    if (mf) {
+      mf.addEventListener('input', function () { rankUI.minFail = clampInt(mf.value, 1, 999, 1); refreshRankListOnly(); });
+      mf.addEventListener('change', function () { mf.value = rankUI.minFail; refreshRankListOnly(); });
+    }
+    if (stSel) stSel.addEventListener('change', function () { rankUI.sort = stSel.value; refreshRankListOnly(); });
+    if (qInp) qInp.addEventListener('input', function () { rankUI.q = qInp.value; refreshRankListOnly(); });
+  }
+
+  function viewWrongBook() {
+    var book = activeBookId();
+    var unit = bookUnit(book);
+    var items = activeItems().filter(function (it) { return state.wrongBook.has(it.no); });
+    var ids = items.map(function (it) { return it.no; });
+    var cfg = state.settings.wrongAuto || defaultWrongAuto();
+
+    var body = items.length
+      ? manageListHtml(items, { showRetest: true })
+      : '<div class="panel empty" style="border-radius:14px"><h2>错词本是空的</h2><p>当前自动规则：错误次数 ' + (cfg.wbOp === 'and' ? '且' : '或') + ' 错误率达到阈值时自动加入（可在下方或设置页调整）。也可在错词榜或任何词表后点「移入错词本」手动收录。</p></div>';
+
+    setView(
+      pageHead('错词本', '按「词 / 词组」去重收录的错词集合，支持全部管理操作、重测和加练。移出后行会保留并原地标注，刷新页面后更新列表。') +
+      wrongPagesNav('wrong-book') +
+      '<div class="panel wrong-toolbar-bar">' +
+        '<div class="wtb-btns">' +
+          poolBtnHtml(ids, 'retest', '重测错词本（' + ids.length + ' ' + unit + '）', { backHref: '#/wrong-book', tag: '错词本重测' }) +
+          poolBtnHtml(ids, 'practice', '加练错词本', { backHref: '#/wrong-book' }) +
+          '<a class="btn btn-ghost btn-sm" href="#/settings">设置自动阈值</a>' +
+        '</div>' +
+        '<p class="small muted" style="margin:8px 0 0">当前自动加入：' + (cfg.wbEnabled ? '开启（错 ≥ ' + cfg.wbMinWrong + ' 次 ' + (cfg.wbOp === 'and' ? '且' : '或') + ' 错误率 ≥ ' + cfg.wbMinRate + '%）' : '关闭') +
+          ' · 答对自动移出：' + (cfg.wbAutoRemove ? '开启' : '关闭') + '</p>' +
+      '</div>' +
+      body
+    );
+    bindManageSearch();
+  }
+
+  function mistakeSourceLinkHtml(e) {
+    if (!e.lastRecordId) return '';
+    var r = recordById(e.lastRecordId);
+    if (!r) return '<div class="rec-source">最近记录编号：' + esc(e.lastRecordId) + '（记录可能已删除）</div>';
+    return '<div class="rec-source">最近来源：<a class="source-link" href="#/records/' + r.type + '/' + r.date + '/' + encodeURIComponent(r.id) + '">' + esc(r.id) + '</a></div>';
+  }
+
+  function viewMistakeBook() {
+    var book = activeBookId();
+    var unit = bookUnit(book);
+    var mb = state.mistakeBook || {};
+    var st = computeRetestStats();
+    var entries = Object.keys(mb).map(function (k) { return mb[k]; }).filter(function (e) {
+      return e && isNum(e.no) && itemInBook(e.no, book);
+    });
+    entries.sort(function (a, b) {
+      return String(b.lastDate + ' ' + b.lastTime).localeCompare(String(a.lastDate + ' ' + a.lastTime));
+    });
+    var allNos = uniqueValidIds(entries.map(function (e) { return e.no; }));
+    var cfg = state.settings.wrongAuto || defaultWrongAuto();
+
+    var cardsHtml = entries.length ? entries.map(function (e) {
+      var it = ITEM_MAP.get(e.no);
+      var ks = st.byKind.get(e.key);
+      var wrong = ks ? ks.wrong : e.wrong, pass = ks ? ks.pass : e.pass, tot = wrong + pass;
+      var rate = tot ? (wrong / tot * 100).toFixed(1) : '0.0';
+      return '<div class="panel mistake-card" data-mkey="' + esc(e.key) + '">' +
+        '<div class="mistake-top">' +
+          '<span class="kind-chip">' + esc(e.kind) + '</span>' +
+          '<span class="mistake-live-tags">' + itemBadgesHtml(e.no) + '</span>' +
+          '<div class="mistake-actions">' +
+            '<button type="button" class="btn btn-soft btn-sm" data-action="retest-one" data-no="' + e.no + '">重测此题</button>' +
+            '<button type="button" class="btn btn-practice btn-sm" data-action="practice-one" data-no="' + e.no + '">加练此题</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-action="remove-mistake-key" data-mkey="' + esc(e.key) + '">移出本条错题</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="mistake-item">' + itemBriefHtml(it) + '</div>' +
+        '<div class="mistake-meta">' +
+          '<span>该题型累计：错 <b>' + wrong + '</b> / 共 <b>' + tot + '</b> 次 · 错误率 <b class="wrong-num">' + rate + '%</b></span>' +
+          (e.lastDate ? '<span>最近出错：' + esc(e.lastDate) + ' ' + esc(e.lastTime || '') + '</span>' : '<span>手动收录</span>') +
+        '</div>' +
+        mistakeSourceLinkHtml(e) +
+      '</div>';
+    }).join('') : '<div class="panel empty" style="border-radius:14px"><h2>错题本是空的</h2><p>错题本按「词 × 题型/来源」记录错题明细（如某词的期末测试、复习、重测）。当前自动规则：' +
+      (cfg.mbEnabled ? '错 ≥ ' + cfg.mbMinWrong + ' 次 ' + (cfg.mbOp === 'and' ? '且' : '或') + ' 错误率 ≥ ' + cfg.mbMinRate + '%' : '已关闭自动加入') + '，也可在任意词表手动加入。</p></div>';
+
+    setView(
+      pageHead('错题本', '按「词 × 错题来源/题型」收纳错题明细，保留最近出错时间与来源记录超链接；每条错题可单独重测、加练或移出。') +
+      wrongPagesNav('mistake-book') +
+      '<div class="panel wrong-toolbar-bar">' +
+        '<div class="wtb-btns">' +
+          poolBtnHtml(allNos, 'retest', '重测错题本（' + allNos.length + ' ' + unit + '去重）', { backHref: '#/mistake-book', tag: '错题本重测' }) +
+          poolBtnHtml(allNos, 'practice', '加练错题本', { backHref: '#/mistake-book' }) +
+          '<a class="btn btn-ghost btn-sm" href="#/settings">设置自动阈值</a>' +
+        '</div>' +
+        '<p class="small muted" style="margin:8px 0 0">与错词本的区别：错词本按「词」去重（一个词一条），错题本按「词 × 题型/来源」分开（同一词的重测错题、期末测试错题、复习错题各自成条，方便对照薄弱场景）。</p>' +
+      '</div>' +
+      '<div class="mistake-list">' + cardsHtml + '</div>'
     );
   }
 
@@ -2586,6 +3128,310 @@
   }
 
   /* ----------------------------- 设置 ----------------------------- */
+
+  function practiceChipsHtml() {
+    var mods = practiceModules();
+    return '<div class="flow-chips">' + mods.map(function (m, i) {
+      return '<span class="flow-chip"><em>' + (i + 1) + '</em>' + esc(moduleName(m)) +
+        (m.type !== 'recite' && m.retestEnabled !== false ? '<small>' + esc(m.retestErrorRate + '%/' + m.retestMax + '轮') + '</small>' : '') +
+        (m.finalVerdict ? '<b class="chip-final">凭据</b>' : '') + '</span>';
+    }).join('') + '</div>';
+  }
+
+  function practiceModuleCardHtml(m, idx, total) {
+    var graded = m.type !== 'recite';
+    var enabled = graded && m.retestEnabled !== false;
+    var rule = graded
+      ? (enabled ? '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮' + (m.retestScope === 'all' ? '·全部词' : '') : '不重测')
+      : '浏览，不计分';
+    var finalBox = '<label class="mfinal' + (m.finalVerdict ? ' is-on' : '') + '">' +
+      '<input type="checkbox" class="mfinal-input" data-pm-field="finalVerdict"' + (m.finalVerdict ? ' checked' : '') + '>' +
+      '<span class="mfinal-box" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M2.4 6.3l2.4 2.4 4.8-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path></svg></span>' +
+      '<span class="mfinal-text"><strong>最终凭据</strong><small>可多选 · 全部通过算过</small></span>' +
+    '</label>';
+    return '<div class="module-card pm-card type-' + m.type + (m.finalVerdict ? ' is-final' : '') + '" data-idx="' + idx + '">' +
+      '<div class="module-head">' +
+        '<span class="module-index">' + pad2(idx + 1) + '</span>' +
+        '<span class="module-type">' + MODULE_TYPES[m.type] + '</span>' +
+        '<span class="module-rule">' + esc(rule) + '</span>' +
+        '<span class="module-ctrl">' +
+          '<button type="button" class="icon-btn mini" data-pm-act="up" data-idx="' + idx + '" aria-label="上移"' + (idx === 0 ? ' disabled' : '') + '>↑</button>' +
+          '<button type="button" class="icon-btn mini" data-pm-act="down" data-idx="' + idx + '" aria-label="下移"' + (idx === total - 1 ? ' disabled' : '') + '>↓</button>' +
+          '<button type="button" class="icon-btn mini danger" data-pm-act="del" data-idx="' + idx + '" aria-label="删除">×</button>' +
+        '</span>' +
+      '</div>' +
+      '<div class="module-opts">' +
+        (graded
+          ? '<label class="mretest' + (enabled ? ' is-on' : '') + '">' +
+              '<input type="checkbox" class="mretest-input" data-pm-field="retestEnabled"' + (enabled ? ' checked' : '') + '>' +
+              '<span class="mretest-box" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M2.4 6.3l2.4 2.4 4.8-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path></svg></span>' +
+              '<span class="mretest-text"><strong>未通过时重测</strong><small>错超阈值自动重测</small></span>' +
+            '</label>' +
+            '<label class="mnum">错误率 &gt; <input type="number" min="0" max="100" step="1" data-pm-field="retestErrorRate" value="' + m.retestErrorRate + '"' + (enabled ? '' : ' disabled') + '> %</label>' +
+            '<label class="mnum">最多 <input type="number" min="0" max="999" step="1" data-pm-field="retestMax" value="' + m.retestMax + '"' + (enabled ? '' : ' disabled') + '> 轮</label>' +
+            '<label class="mscope">重测范围 <select data-pm-field="retestScope"' + (enabled ? '' : ' disabled') + '>' +
+              '<option value="wrong"' + (m.retestScope !== 'all' ? ' selected' : '') + '>只测没过的词</option>' +
+              '<option value="all"' + (m.retestScope === 'all' ? ' selected' : '') + '>全部词</option>' +
+            '</select></label>'
+          : '<span class="mnote">浏览模块，视为通过</span>') +
+        finalBox +
+      '</div>' +
+    '</div>';
+  }
+
+  function practiceFlowPanelHtml() {
+    var mods = practiceModules();
+    return '<div class="module-list pm-list" id="pm-list">' + mods.map(function (m, i) { return practiceModuleCardHtml(m, i, mods.length); }).join('') + '</div>' +
+      '<div class="module-add">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-pm-act="add" data-type="recite">＋ 背诵</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-pm-act="add" data-type="en2zh">＋ 英译中</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-pm-act="add" data-type="zh2en">＋ 中译英拼写</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-pm-act="copy-flow">从当前词书背生词流程导入</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm module-reset" data-pm-act="reset">恢复默认加练流程</button>' +
+      '</div>' +
+      '<div class="flow-preview" id="pm-preview" style="margin-top:12px"><span class="small muted">预览</span>' + practiceChipsHtml() + '</div>';
+  }
+
+  function practiceRuleText(m) {
+    if (m.type === 'recite') return '浏览，不计分';
+    if (m.retestEnabled === false) return '不重测';
+    return '错>' + m.retestErrorRate + '% 重测≤' + m.retestMax + '轮' + (m.retestScope === 'all' ? '·全部词' : '');
+  }
+
+  function bindPracticeFlowSettings() {
+    var root = document.getElementById('practice-flow-panel');
+    if (!root || root.getAttribute('data-bound') === '1') return;
+    root.setAttribute('data-bound', '1');
+    var refreshPreview = function () {
+      var pv = document.getElementById('pm-preview');
+      if (pv) pv.innerHTML = '<span class="small muted">预览</span>' + practiceChipsHtml();
+    };
+
+    $$('.pm-card', root).forEach(function (card) {
+      var getMod = function () { return practiceModules()[parseInt(card.getAttribute('data-idx'), 10)]; };
+      var rule = $('.module-rule', card);
+      var refreshRule = function () { var m = getMod(); if (m && rule) rule.textContent = practiceRuleText(m); };
+
+      var finalBox = $('[data-pm-field="finalVerdict"]', card);
+      if (finalBox) finalBox.addEventListener('change', function () {
+        var m = getMod(); if (!m) return;
+        m.finalVerdict = finalBox.checked;
+        finalBox.parentNode.classList.toggle('is-on', !!m.finalVerdict);
+        card.classList.toggle('is-final', !!m.finalVerdict);
+        touch(); refreshPreview();
+      });
+      var scopeSel = $('[data-pm-field="retestScope"]', card);
+      if (scopeSel) scopeSel.addEventListener('change', function () {
+        var m = getMod(); if (!m) return;
+        m.retestScope = scopeSel.value === 'all' ? 'all' : 'wrong';
+        refreshRule(); touch(); refreshPreview();
+      });
+      var check = $('[data-pm-field="retestEnabled"]', card);
+      if (check) check.addEventListener('change', function () {
+        var m = getMod(); if (!m) return;
+        m.retestEnabled = check.checked;
+        check.parentNode.classList.toggle('is-on', !!m.retestEnabled);
+        $$('input[type="number"], select[data-pm-field="retestScope"]', card).forEach(function (n) { n.disabled = !check.checked; });
+        refreshRule(); touch(); refreshPreview();
+      });
+      $$('input[type="number"]', card).forEach(function (inp) {
+        var field = inp.getAttribute('data-pm-field');
+        var maxV = field === 'retestErrorRate' ? 100 : 999;
+        var defV = field === 'retestErrorRate' ? 30 : 2;
+        inp.addEventListener('input', function () {
+          if (inp.value === '') return;
+          var m = getMod(); if (!m) return;
+          m[field] = clampInt(inp.value, 0, maxV, defV);
+          refreshRule(); touch();
+        });
+        inp.addEventListener('change', function () {
+          var m = getMod(); if (!m) return;
+          m[field] = clampInt(inp.value, 0, maxV, defV);
+          inp.value = m[field];
+          refreshRule(); touch(); refreshPreview();
+        });
+      });
+    });
+
+    root.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('[data-pm-act]') : null;
+      if (!b || b.disabled) return;
+      e.preventDefault();
+      var act = b.getAttribute('data-pm-act');
+      var list = practiceModules();
+      var idx = parseInt(b.getAttribute('data-idx'), 10);
+      if (act === 'up' || act === 'down') {
+        var to = idx + (act === 'up' ? -1 : 1);
+        if (idx >= 0 && to >= 0 && to < list.length) { var t = list[idx]; list[idx] = list[to]; list[to] = t; }
+        touch(); viewSettings(); return;
+      }
+      if (act === 'del') {
+        if (list.length <= 1) { toast('加练流程至少保留一个模块', 'bad'); return; }
+        if (idx >= 0 && idx < list.length) list.splice(idx, 1);
+        touch(); viewSettings(); return;
+      }
+      if (act === 'add') {
+        var type = b.getAttribute('data-type');
+        if (!MODULE_TYPES[type]) return;
+        var m = { id: 'pm' + Date.now().toString(36), type: type, finalVerdict: false };
+        if (type !== 'recite') { m.retestEnabled = true; m.retestErrorRate = 30; m.retestMax = 2; m.retestScope = 'wrong'; }
+        list.push(m);
+        touch(); viewSettings(); return;
+      }
+      if (act === 'reset') {
+        state.settings.practiceFlow = defaultPracticeModules();
+        touch(); viewSettings(); toast('已恢复默认加练流程', 'good'); return;
+      }
+      if (act === 'copy-flow') {
+        state.settings.practiceFlow = normalizeModules(JSON.parse(JSON.stringify(activeModules())));
+        touch(); viewSettings(); toast('已把当前词书的背生词流程复制为加练流程', 'good');
+      }
+    });
+  }
+
+  function waSwitch(id, on, label) {
+    return '<button type="button" class="switch wa-switch" id="' + id + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" aria-label="' + esc(label) + '"></button>';
+  }
+
+  function wrongAutoPanelHtml() {
+    var c = state.settings.wrongAuto || defaultWrongAuto();
+    var opOpts = function (cur) {
+      return '<option value="and"' + (cur === 'and' ? ' selected' : '') + '>同时满足（且）</option>' +
+             '<option value="or"' + (cur === 'or' ? ' selected' : '') + '>满足其一（或）</option>';
+    };
+    return '<h2>错词本 / 错题本 · 自动加入阈值</h2>' +
+      '<p>每次产生新的「重测通过 / 重测不会」记录时按阈值自动收录。错误次数与错误率可以同时设置，并可选「同时满足（且）」或「满足其一（或）」。手动增删管理始终可用。</p>' +
+      '<div class="wa-grid">' +
+        '<div class="wa-box">' +
+          '<div class="wa-box-head"><strong>错词本自动加入</strong>' + waSwitch('wa-wb-enabled', c.wbEnabled, '错词本自动加入开关') + '</div>' +
+          '<div class="wa-row">' +
+            '<label class="wa-num">错误次数 ≥ <input type="number" id="wa-wb-minw" min="1" max="999" value="' + c.wbMinWrong + '"></label>' +
+            '<select id="wa-wb-op" class="wa-op">' + opOpts(c.wbOp) + '</select>' +
+          '</div>' +
+          '<div class="wa-row">' +
+            '<label class="wa-num">重测错误率 ≥ <input type="number" id="wa-wb-minr" min="0" max="100" value="' + c.wbMinRate + '"> %</label>' +
+          '</div>' +
+          '<div class="setting-row" style="padding:8px 0 0;border:0"><div class="setting-copy"><strong style="font-size:12.5px">重测答对后自动移出错词本</strong></div>' + waSwitch('wa-wb-autorem', c.wbAutoRemove, '答对自动移出错词本') + '</div>' +
+        '</div>' +
+        '<div class="wa-box">' +
+          '<div class="wa-box-head"><strong>错题本自动加入</strong>' + waSwitch('wa-mb-enabled', c.mbEnabled, '错题本自动加入开关') + '</div>' +
+          '<div class="wa-row">' +
+            '<label class="wa-num">该题型错误 ≥ <input type="number" id="wa-mb-minw" min="1" max="999" value="' + c.mbMinWrong + '"></label>' +
+            '<select id="wa-mb-op" class="wa-op">' + opOpts(c.mbOp) + '</select>' +
+          '</div>' +
+          '<div class="wa-row">' +
+            '<label class="wa-num">该题型错误率 ≥ <input type="number" id="wa-mb-minr" min="0" max="100" value="' + c.mbMinRate + '"> %</label>' +
+          '</div>' +
+          '<p class="small muted" style="margin:10px 0 0">按「词 × 来源题型」分别判断（如期末测试、复习、重测各自独立统计）。</p>' +
+        '</div>' +
+      '</div>' +
+      '<p class="small" id="wa-preview" style="margin-top:12px;color:var(--accent)">' + esc(wrongAutoPreviewText()) + '</p>' +
+      '<div class="setting-actions" style="margin-top:10px">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="run-threshold-scan">立即按当前阈值补录一次历史错词</button>' +
+        '<a class="btn btn-ghost btn-sm" href="#/wrong-rank">去错词榜看看</a>' +
+      '</div>';
+  }
+
+  function wrongAutoPreviewText() {
+    var c = state.settings.wrongAuto || defaultWrongAuto();
+    var st = computeRetestStats();
+    var wbHit = 0, mbHit = 0;
+    activeItems().forEach(function (it) {
+      var ws = st.byItem.get(it.no);
+      if (c.wbEnabled && ws && hitThreshold(ws.fail, ws.rate, c.wbMinWrong, c.wbMinRate, c.wbOp) && !state.wrongBook.has(it.no)) wbHit++;
+    });
+    st.byKind.forEach(function (ks) {
+      if (!itemInBook(ks.no, activeBookId())) return;
+      if (c.mbEnabled && !state.mistakeBook[ks.key] && hitThreshold(ks.wrong, ks.rate, c.mbMinWrong, c.mbMinRate, c.mbOp)) mbHit++;
+    });
+    return '规则测算：当前词书还有 ' + wbHit + ' 个词符合错词本阈值、' + mbHit + ' 条错题符合错题本阈值（点下方按钮可立即补录，或等新测试自动加入）。';
+  }
+
+  function bindWrongAutoSettings() {
+    var root = document.getElementById('wrong-auto-panel');
+    if (!root || root.getAttribute('data-bound') === '1') return;
+    root.setAttribute('data-bound', '1');
+    var getC = function () { return state.settings.wrongAuto || defaultWrongAuto(); };
+    var refreshPreview = function () {
+      var pv = document.getElementById('wa-preview');
+      if (pv) pv.textContent = wrongAutoPreviewText();
+    };
+
+    function bindSwitch(id, key) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('click', function (e) {
+        e.preventDefault();
+        var c = getC();
+        c[key] = !c[key];
+        el.setAttribute('aria-checked', c[key] ? 'true' : 'false');
+        state.settings.wrongAuto = normalizeWrongAuto(c);
+        touch(); refreshPreview();
+      });
+    }
+    bindSwitch('wa-wb-enabled', 'wbEnabled');
+    bindSwitch('wa-wb-autorem', 'wbAutoRemove');
+    bindSwitch('wa-mb-enabled', 'mbEnabled');
+
+    function bindNum(id, key, min, max) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('input', function () {
+        if (el.value === '') return;
+        var n = Number(el.value);
+        if (!isFinite(n)) return;
+        var c = getC();
+        c[key] = Math.max(min, Math.min(max, Math.round(n)));
+        touch(); refreshPreview();
+      });
+      el.addEventListener('change', function () {
+        var c = getC();
+        el.value = c[key];
+      });
+    }
+    bindNum('wa-wb-minw', 'wbMinWrong', 1, 999);
+    bindNum('wa-wb-minr', 'wbMinRate', 0, 100);
+    bindNum('wa-mb-minw', 'mbMinWrong', 1, 999);
+    bindNum('wa-mb-minr', 'mbMinRate', 0, 100);
+
+    function bindOp(id, key) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('change', function () {
+        var c = getC();
+        c[key] = el.value === 'or' ? 'or' : 'and';
+        state.settings.wrongAuto = normalizeWrongAuto(c);
+        touch(); refreshPreview();
+      });
+    }
+    bindOp('wa-wb-op', 'wbOp');
+    bindOp('wa-mb-op', 'mbOp');
+  }
+
+  function runThresholdScan() {
+    var st = computeRetestStats();
+    var cfg = state.settings.wrongAuto || defaultWrongAuto();
+    var wbAdded = 0, mbAdded = 0, touchedNos = [];
+    st.byItem.forEach(function (ws, no) {
+      if (cfg.wbEnabled && hitThreshold(ws.fail, ws.rate, cfg.wbMinWrong, cfg.wbMinRate, cfg.wbOp) && !state.wrongBook.has(no)) {
+        state.wrongBook.add(no); wbAdded++; touchedNos.push(no);
+      }
+    });
+    st.byKind.forEach(function (ks, key) {
+      if (cfg.mbEnabled && !state.mistakeBook[key] && hitThreshold(ks.wrong, ks.rate, cfg.mbMinWrong, cfg.mbMinRate, cfg.mbOp)) {
+        state.mistakeBook[key] = {
+          key: key, no: ks.no, kind: ks.kind, manual: false,
+          wrong: ks.wrong, pass: ks.pass, lastRecordId: ks.lastRecordId, lastDate: ks.lastDate, lastTime: ks.lastTime,
+          addedAt: todayISO() + ' ' + nowTime()
+        };
+        mbAdded++;
+      }
+    });
+    if (touchedNos.length) recordManaged('recite', touchedNos, '按阈值补录错词本');
+    touch();
+    if (parseRoute().name === 'settings') viewSettings();
+    toast('阈值补录完成：错词本 +' + wbAdded + ' 词，错题本 +' + mbAdded + ' 条', 'good');
+  }
 
   function moduleCardHtml(m, idx, total) {
     var graded = m.type !== 'recite';
@@ -2691,6 +3537,15 @@
           importFlowHtml() +
         '</section>' +
 
+        '<section class="panel settings-panel" id="practice-flow-panel">' +
+          '<h2>加练流程</h2><p>所有「加练」按钮统一按这套模块执行。加练结果记入<strong>背生词</strong>记录并打「加练」标签，不计入本轮已背、不影响复习排期。模块同样支持背诵 / 英译中 / 中译英拼写任意组合、各自的重测规则和最终凭据。</p>' +
+          practiceFlowPanelHtml() +
+        '</section>' +
+
+        '<section class="panel settings-panel" id="wrong-auto-panel">' +
+          wrongAutoPanelHtml() +
+        '</section>' +
+
         '<section class="panel settings-panel">' +
           '<h2>复习间隔</h2><p>从「背生词」记录当天起算，填写第几天到期复习，可随时手动调整；用逗号、空格或顿号分隔。留空表示不自动安排复习。</p>' +
           '<div class="review-days-row">' +
@@ -2790,6 +3645,8 @@
     }
 
     bindModuleSettings();
+    bindPracticeFlowSettings();
+    bindWrongAutoSettings();
     if (keepY) window.scrollTo(0, keepY);
   }
 
@@ -2972,13 +3829,14 @@
     opts = opts || {};
     var book = opts.book || activeBookId();
     var lib = libIds.slice();
-    var modules = modulesFor(book);
+    var modules = opts.modules ? opts.modules : modulesFor(book);
     var completed = [];
     var passedSets = [];
     var verdictSets = [];
     var prevResult = null;
     var cancelled = false;
     var total = lib.length;
+    var testedSet = new Set();
 
     for (var mi = 0; mi < modules.length; mi++) {
       var m = modules[mi];
@@ -2995,6 +3853,8 @@
         book: book
       });
 
+      res.passed.forEach(function (no) { testedSet.add(no); });
+      res.failed.forEach(function (no) { testedSet.add(no); });
       if (res.cancelled) { cancelled = true; break; }
 
       if (m.type === 'recite') {
@@ -3025,6 +3885,8 @@
             prevResult: null,
             book: book
           });
+          rr.passed.forEach(function (no) { testedSet.add(no); });
+          rr.failed.forEach(function (no) { testedSet.add(no); });
           if (rr.cancelled) { cancelled = true; break; }
           if (scopeAll) {
             /* 重测全部词：整批重考，以最后一轮的结果作为这一部分的最终结果 */
@@ -3072,7 +3934,7 @@
       covered = new Set(lib);
     }
 
-    return { cancelled: cancelled, covered: covered, completed: completed, total: total, passedSets: passedSets };
+    return { cancelled: cancelled, covered: covered, tested: testedSet, completed: completed, total: total, passedSets: passedSets };
   }
 
   async function flowLearn() {
@@ -3344,8 +4206,10 @@
       book: book
     });
 
+    resetAutoCollectInfo();
     if (res.passed.size) addRecord('retest_pass', Array.from(res.passed), { book: book, start: start, sourceIds: sourceIds, actions: ['期末测试'] });
     if (res.failed.size) addRecord('retest_fail', Array.from(res.failed), { book: book, start: start, sourceIds: sourceIds, actions: ['期末测试'] });
+    var examAutoNote = takeAutoCollectText();
 
     renderResult({
       icon: res.failed.size ? 'i-rotate' : 'i-check',
@@ -3358,7 +4222,7 @@
         { label: '通过', value: res.passed.size, cls: 'pass' },
         { label: '不会', value: res.failed.size, cls: 'fail' }
       ],
-      note: '来源记录：' + esc(sourceIds.join('、') || '—') + '。标签：期末测试。',
+      note: '来源记录：' + esc(sourceIds.join('、') || '—') + '。标签：期末测试。' + (examAutoNote ? '<br><strong>' + esc(examAutoNote) + '</strong>' : ''),
       actions: [
         { href: '#/records/retest_pass', label: '看重测通过', primary: true },
         { href: '#/records/retest_fail', label: '看重测不会' },
@@ -3389,8 +4253,15 @@
       book: book
     });
 
+    resetAutoCollectInfo();
     if (res.passed.size) addRecord('retest_pass', Array.from(res.passed), { book: book, start: start, sourceIds: sourceIds });
     if (res.failed.size) addRecord('retest_fail', Array.from(res.failed), { book: book, start: start, sourceIds: sourceIds });
+    var autoNote = takeAutoCollectText();
+
+    App.lastBatchIds = list.slice();
+    App.lastBatchLabel = label + ' · 重测后加练';
+    App.lastBatchSourceIds = sourceIds.slice();
+    App.lastBackHref = backHref || '#/records';
 
     renderResult({
       icon: 'i-rotate',
@@ -3402,13 +4273,268 @@
         { label: '通过', value: res.passed.size, cls: 'pass' },
         { label: '不会', value: res.failed.size, cls: 'fail' }
       ],
-      note: '来源记录：' + esc(sourceIds.join('、')) + '。单词身份和复习排期没有改变。',
+      note: '来源记录：' + esc(sourceIds.join('、')) + '。单词身份和复习排期没有改变。' + (autoNote ? '<br><strong>' + esc(autoNote) + '</strong>' : ''),
       actions: [
         { href: backHref || '#/records', label: '返回来源', primary: true },
+        { action: 'practice-again', label: '加练这批词' },
         { href: '#/records/retest_fail', label: '看重测不会' },
         { href: '#/home', label: '回首页' }
       ]
     });
+  }
+
+  /* ----------------------------- 加练与批量练习 ----------------------------- */
+
+  var batchPoolSeq = 0;
+  var batchPools = {};
+
+  function registerBatchPool(ids, label, opts) {
+    opts = opts || {};
+    var pid = 'bp' + (++batchPoolSeq);
+    batchPools[pid] = {
+      ids: (ids || []).filter(isNum).slice(),
+      label: label,
+      practiceLabel: opts.practiceLabel || label.replace(/^重测/, '加练'),
+      backHref: opts.backHref || '',
+      sourceIds: opts.sourceIds || null,
+      tag: opts.tag || ''
+    };
+    return pid;
+  }
+
+  function uniqueValidIds(ids) {
+    var seen = {}, out = [];
+    (ids || []).forEach(function (n) {
+      n = Number(n);
+      if (!isNum(n) || seen[n]) return;
+      seen[n] = 1;
+      out.push(n);
+    });
+    return out;
+  }
+
+  function idsFromRecords(recs) {
+    var seen = {}, out = [];
+    (recs || []).forEach(function (r) {
+      r.ids.forEach(function (no) {
+        if (!isNum(no) || seen[no]) return;
+        seen[no] = 1; out.push(no);
+      });
+    });
+    return out;
+  }
+
+  async function flowRetestList(ids, label, opts) {
+    opts = opts || {};
+    var list = uniqueValidIds(ids);
+    if (!list.length) { toast('没有可重测的词', 'bad'); return; }
+    var book = BOOKS[opts.book] ? opts.book : activeBookId();
+    var unit = bookUnit(book);
+    var start = nowParts();
+    var sourceIds = opts.sourceIds || anchorSourceIdsFor(list);
+    var backHref = opts.backHref || location.hash || '#/records';
+
+    var res = await runTask({
+      ids: list,
+      mode: opts.mode || 'test',
+      title: label,
+      subtitle: list.length + ' ' + unit + ' · 每次全新随机种子、全量打乱 · 结果记入重测通过 / 重测不会',
+      book: book
+    });
+
+    resetAutoCollectInfo();
+    var recOpts = { book: book, start: start, sourceIds: sourceIds, modeTag: opts.modeTag || '' };
+    if (opts.tag) recOpts.actions = [opts.tag];
+    if (res.passed.size) { var o1 = Object.assign({}, recOpts); addRecord('retest_pass', Array.from(res.passed), o1); }
+    if (res.failed.size) { var o2 = Object.assign({}, recOpts); addRecord('retest_fail', Array.from(res.failed), o2); }
+    var autoNote = takeAutoCollectText();
+
+    App.lastBatchIds = list.slice();
+    App.lastBatchLabel = '加练 · 刚才这批';
+    App.lastBatchSourceIds = sourceIds.slice();
+    App.lastBackHref = backHref;
+
+    renderResult({
+      icon: 'i-rotate',
+      tone: '',
+      title: res.cancelled ? '重测已中断' : '重测完成',
+      desc: '结果已分别记入「重测通过」和「重测不会」。',
+      stats: [
+        { label: '测试' + unit + '数', value: res.total },
+        { label: '通过', value: res.passed.size, cls: 'pass' },
+        { label: '不会', value: res.failed.size, cls: 'fail' }
+      ],
+      note: '来源编号：' + esc(sourceIds.join('、') || '—') + '。单词身份与复习排期未改变。' + (autoNote ? '<br><strong>' + esc(autoNote) + '</strong>' : ''),
+      actions: [
+        { href: backHref, label: '返回来源', primary: true },
+        { action: 'practice-again', label: '加练这批词' },
+        { href: '#/records/retest_pass', label: '看重测通过' },
+        { href: '#/home', label: '回首页' }
+      ]
+    });
+  }
+
+  /* 加练：走「设置 → 加练流程」配置的模块；结果记入「背生词」并打「加练」标签，
+     不加入本轮已背、不触发复习锚点、不改变生词本/已斩身份。 */
+  async function flowPractice(ids, label, opts) {
+    opts = opts || {};
+    var list = uniqueValidIds(ids);
+    if (!list.length) { toast('没有可加练的词', 'bad'); return; }
+    var book = BOOKS[opts.book] ? opts.book : activeBookId();
+    var unit = bookUnit(book);
+    var start = nowParts();
+    var sourceIds = opts.sourceIds || anchorSourceIdsFor(list);
+    var backHref = opts.backHref || location.hash || '#/records';
+    var flowLabel = label || '加练';
+
+    var cycle = await runModuleSequence(list, flowLabel, {
+      book: book,
+      modules: practiceModules().map(function (m) { return Object.assign({}, m); })
+    });
+
+    var doneIds = cycle.tested.size
+      ? list.filter(function (no) { return cycle.tested.has(no); })
+      : (!cycle.cancelled ? list.slice() : []);
+    var passIds = doneIds.filter(function (no) { return cycle.covered.has(no); });
+    var failIds = doneIds.filter(function (no) { return !cycle.covered.has(no); });
+
+    if (doneIds.length) {
+      addRecord('recite', doneIds, {
+        book: book, start: start, practice: true,
+        actions: ['加练'], sourceIds: sourceIds
+      });
+    }
+
+    App.lastBatchIds = list.slice();
+    App.lastBatchLabel = flowLabel.indexOf('加练') === 0 ? flowLabel : ('加练 · ' + flowLabel);
+    App.lastBatchSourceIds = sourceIds.slice();
+    App.lastBackHref = backHref;
+
+    renderResult({
+      icon: 'i-layers',
+      tone: 'green',
+      title: cycle.cancelled ? '加练已中断' : '加练完成',
+      desc: '本次加练已记入「背生词」记录，并打上醒目的「加练」标签。',
+      stats: [
+        { label: '本批' + unit + '数', value: list.length },
+        { label: '已作答', value: doneIds.length },
+        { label: '流程通过', value: passIds.length, cls: 'pass' },
+        { label: '未通过', value: failIds.length, cls: 'fail' }
+      ],
+      note: '按「设置 → 加练流程」的 ' + practiceModules().length + ' 个模块执行；加练不改变已斩、生词本、本轮已背与复习排期。来源编号：' + esc(sourceIds.join('、') || '—'),
+      actions: [
+        { action: 'practice-again', label: '再来一组加练', primary: true },
+        { href: '#/records/recite', label: '看背生词记录' },
+        { href: backHref, label: '返回来源' },
+        { href: '#/home', label: '回首页' }
+      ]
+    });
+  }
+
+  function practiceType(type) {
+    var recs = state.records.filter(function (r) { return r.type === type && r.book === activeBookId(); });
+    if (!recs.length) { toast('这一类还没有记录', 'bad'); return; }
+    flowPractice(idsFromRecords(recs), '加练 · ' + typeName(type), {
+      book: activeBookId(), backHref: '#/records/' + type, sourceIds: recs.map(function (r) { return r.id; })
+    });
+  }
+
+  function practiceDate(type, date) {
+    var recs = state.records.filter(function (r) { return r.type === type && r.date === date && r.book === activeBookId(); });
+    if (!recs.length) { toast('这一天没有记录', 'bad'); return; }
+    flowPractice(idsFromRecords(recs), '加练 · ' + date, {
+      book: activeBookId(), backHref: '#/records/' + type + '/' + date, sourceIds: recs.map(function (r) { return r.id; })
+    });
+  }
+
+  function practiceRecord(id) {
+    var r = recordById(id);
+    if (!r) { toast('记录不存在', 'bad'); return; }
+    flowPractice(r.ids, '加练 · 单条记录', {
+      book: r.book, backHref: '#/records/' + r.type + '/' + r.date + '/' + encodeURIComponent(r.id), sourceIds: [r.id]
+    });
+  }
+
+  /* 记录多选：多天 / 多条 */
+  function selectedDateInfo() {
+    var type = App.selDatesType || '';
+    var dates = Object.keys(App.selDates || {}).filter(function (d) { return App.selDates[d]; });
+    var recs = state.records.filter(function (r) { return r.type === type && r.book === activeBookId() && App.selDates[r.date]; });
+    return { type: type, dates: dates, recs: recs, ids: idsFromRecords(recs) };
+  }
+
+  function refreshDateSelUI() {
+    var type = App.selDatesType || '';
+    var info = selectedDateInfo();
+    var allDates = {};
+    state.records.forEach(function (r) { if (r.type === type && r.book === activeBookId()) allDates[r.date] = 1; });
+    var allKeys = Object.keys(allDates);
+    var allOn = allKeys.length > 0 && info.dates.length === allKeys.length;
+    var cEl = $('#bs-date-count'), wEl = $('#bs-date-words');
+    if (cEl) cEl.textContent = info.dates.length;
+    if (wEl) wEl.textContent = info.ids.length;
+    var allBtn = $('[data-action="toggle-all-dates"]');
+    if (allBtn) allBtn.textContent = allOn ? '取消全选' : '全选本页';
+    $$('.date-row-v2').forEach(function (row) {
+      var d = row.getAttribute('data-date') || '';
+      var on = !!App.selDates[d];
+      row.classList.toggle('is-sel', on);
+      var box = row.querySelector('.sel-box');
+      if (box) { box.classList.toggle('is-on', on); box.setAttribute('aria-checked', on ? 'true' : 'false'); }
+    });
+    $$('[data-action="batch-retest-dates"], [data-action="batch-practice-dates"]').forEach(function (b) {
+      b.disabled = info.dates.length === 0;
+    });
+  }
+
+  function refreshRecSelUI() {
+    var count = 0, wordIds = {};
+    Object.keys(App.selRecs || {}).forEach(function (id) {
+      if (!App.selRecs[id]) return;
+      var r = recordById(id);
+      if (!r) return;
+      count++;
+      r.ids.forEach(function (n) { wordIds[n] = 1; });
+    });
+    var cEl = $('#bs-rec-count'), wEl = $('#bs-rec-words');
+    if (cEl) cEl.textContent = count;
+    if (wEl) wEl.textContent = Object.keys(wordIds).length;
+    var recsNow = $$('.rec-card[data-rec-id]');
+    var allOn = recsNow.length > 0 && count === recsNow.length;
+    var allBtn = $('[data-action="toggle-all-recs"]');
+    if (allBtn) allBtn.textContent = allOn ? '取消全选' : '全选本日';
+    recsNow.forEach(function (card) {
+      var id = card.getAttribute('data-rec-id') || '';
+      var on = !!App.selRecs[id];
+      card.classList.toggle('is-sel', on);
+      var box = card.querySelector('.sel-box');
+      if (box) { box.classList.toggle('is-on', on); box.setAttribute('aria-checked', on ? 'true' : 'false'); }
+    });
+    $$('[data-action="batch-retest-recs"], [data-action="batch-practice-recs"]').forEach(function (b) {
+      b.disabled = count === 0;
+    });
+  }
+
+  function batchRetestSelectedDates(isPractice) {
+    var info = selectedDateInfo();
+    if (!info.dates.length || !info.ids.length) { toast('请先勾选要选的日期', 'bad'); return; }
+    info.dates.sort();
+    var label = isPractice ? ('加练 · 所选 ' + info.dates.length + ' 天') : ('批量重测 · ' + info.dates.length + ' 天');
+    var opts = { book: activeBookId(), backHref: location.hash || ('#/records/' + info.type), sourceIds: info.recs.map(function (r) { return r.id; }), tag: isPractice ? '' : '批量重测' };
+    if (isPractice) flowPractice(info.ids, label, opts);
+    else flowRetestList(info.ids, label, opts);
+  }
+
+  function batchRetestSelectedRecs(isPractice) {
+    var ids = Object.keys(App.selRecs || {}).filter(function (id) { return App.selRecs[id]; });
+    var recs = ids.map(recordById).filter(Boolean);
+    var list = idsFromRecords(recs);
+    if (!recs.length || !list.length) { toast('请先勾选要选的记录', 'bad'); return; }
+    var label = isPractice ? ('加练 · 所选 ' + recs.length + ' 条记录') : ('批量重测 · ' + recs.length + ' 条记录');
+    var first = recs[0];
+    var opts = { book: first.book, backHref: location.hash || ('#/records/' + first.type + '/' + first.date), sourceIds: recs.map(function (r) { return r.id; }), tag: isPractice ? '' : '批量重测' };
+    if (isPractice) flowPractice(list, label, opts);
+    else flowRetestList(list, label, opts);
   }
 
   async function flowPhraseTest(no, mode) {
@@ -3438,6 +4564,8 @@
     if (state.slashed.has(no)) parts.push('已斩');
     if (state.unslashed.has(no)) parts.push('生词本');
     if (state.recited.has(no)) parts.push('已背');
+    if (state.wrongBook.has(no)) parts.push('错词本');
+    if (mistakeInBook(no)) parts.push('错题本');
     return parts.length ? parts.join(' / ') : '未分类';
   }
 
@@ -3452,7 +4580,8 @@
         '<span class="manage-change">已改：' + esc(label) + ' · 当前：' + esc(itemStateText(no)) + '</span>';
     }
     var btns = row.querySelector('.manage-btns') || row.querySelector('.phrase-manage');
-    if (btns) btns.innerHTML = manageButtonsHtml(no);
+    var noret = !!(row.closest && row.closest('.manage-panel[data-noret="1"]'));
+    if (btns) btns.innerHTML = manageButtonsHtml(no, { showRetest: !noret });
   }
 
   function manageWord(no, op) {
@@ -3466,7 +4595,24 @@
     var label = '';
     var recType = 'recite';
 
-    if (op === 'to-book') {
+    if (op === 'to-wrongbook') {
+      if (!state.wrongBook.has(no)) { state.wrongBook.add(no); changed = true; label = '移入错词本'; recType = 'recite'; }
+    } else if (op === 'out-wrongbook') {
+      if (state.wrongBook.has(no)) { state.wrongBook.delete(no); changed = true; label = '移出错词本'; recType = 'recite'; }
+    } else if (op === 'to-mistake') {
+      if (!mistakeInBook(no)) {
+        var mws = computeRetestStats().byItem.get(no) || { fail: 0, pass: 0 };
+        var mkey = no + '|手动收录';
+        state.mistakeBook[mkey] = { key: mkey, no: no, kind: '手动收录', wrong: mws.fail, pass: mws.pass, lastRecordId: '', lastDate: todayISO(), lastTime: nowTime(), addedAt: todayISO() + ' ' + nowTime(), manual: true };
+        changed = true; label = '加入错题本'; recType = 'retest_fail';
+      }
+    } else if (op === 'out-mistake') {
+      var mks = mistakeKeysFor(no);
+      if (mks.length) {
+        mks.forEach(function (k) { delete state.mistakeBook[k]; });
+        changed = true; label = '移出错题本'; recType = 'retest_fail';
+      }
+    } else if (op === 'to-book') {
       if (!inBook) {
         state.unslashed.add(no);
         state.slashed.delete(no);
@@ -3522,6 +4668,28 @@
     }
   }
 
+  function removeMistakeKey(key) {
+    var e = state.mistakeBook[key];
+    if (!e) return;
+    delete state.mistakeBook[key];
+    recordManaged('retest_fail', [e.no], '移出单条错题');
+    touch();
+    var card = null;
+    /* 优先按 data-mkey 精确匹配（不用 CSS.escape 以免旧浏览器不支持） */
+    var cards = document.querySelectorAll('.mistake-card');
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].getAttribute('data-mkey') === key) { card = cards[i]; break; }
+    }
+    if (card) {
+      card.classList.add('is-managed');
+      var badges = card.querySelector('.mistake-live-tags');
+      if (badges) badges.innerHTML = itemBadgesHtml(e.no) + '<span class="manage-change">已移出本条错题（' + esc(e.kind) + '）</span>';
+      var btn = card.querySelector('[data-action="remove-mistake-key"]');
+      if (btn) btn.disabled = true;
+    }
+    toast('已移出本条错题', 'good');
+  }
+
   /* ----------------------------- 任务引擎 ----------------------------- */
 
   function currentItem() {
@@ -3557,7 +4725,16 @@
 
   function runTask(opts) {
     return new Promise(function (resolve) {
-      var ids = shuffle(opts.ids);
+      /* 每次任务生成全新种子，对全部待练条目做一次全局洗牌；
+         后续各页严格按洗好的顺序连续切片，绝不逐页重洗或按编号回排。 */
+      var seenIds = {};
+      var cleanIds = (opts.ids || []).filter(function (no) {
+        if (!isNum(no) || seenIds[no]) return false;
+        seenIds[no] = 1;
+        return true;
+      });
+      var taskSeed = nextSeed();
+      var ids = shuffleWithSeed(cleanIds, taskSeed);
       var orders = {};
       ids.forEach(function (no) {
         var it = ITEM_MAP.get(no);
@@ -3569,6 +4746,7 @@
       });
       var task = {
         ids: ids,
+        seed: taskSeed,
         mode: opts.mode,
         title: opts.title || '',
         subtitle: opts.subtitle || '',
@@ -4466,6 +5644,8 @@
       slashed: Array.from(state.slashed).sort(function (a, b) { return a - b; }),
       unslashed: Array.from(state.unslashed).sort(function (a, b) { return a - b; }),
       recited: Array.from(state.recited).sort(function (a, b) { return a - b; }),
+      wrongBook: Array.from(state.wrongBook).sort(function (a, b) { return a - b; }),
+      mistakeBook: state.mistakeBook,
       records: state.records,
       settings: state.settings
     }, null, 2);
@@ -4496,6 +5676,8 @@
       slashed: new Set((d.slashed || []).filter(isNum)),
       unslashed: new Set((d.unslashed || []).filter(isNum)),
       recited: new Set((d.recited || []).filter(isNum)),
+      wrongBook: normalizeWrongSet(d.wrongBook),
+      mistakeBook: normalizeMistakeBook(d.mistakeBook),
       records: normalizeRecords(d.records || []),
       settings: settings
     };
@@ -4506,6 +5688,8 @@
     state.slashed = p.slashed;
     state.unslashed = p.unslashed;
     state.recited = p.recited;
+    state.wrongBook = p.wrongBook;
+    state.mistakeBook = p.mistakeBook;
     state.records = p.records;
     state.settings = p.settings;
     App.pendingSearch = '';
@@ -4701,6 +5885,8 @@
     state.slashed.clear();
     state.unslashed.clear();
     state.recited.clear();
+    state.wrongBook.clear();
+    state.mistakeBook = {};
     state.records = [];
     state.settings = defaultSettings();
     touch();
@@ -4766,6 +5952,93 @@
         case 'retest-type': retestType(actionEl.getAttribute('data-type')); break;
         case 'retest-date': retestDate(actionEl.getAttribute('data-type'), actionEl.getAttribute('data-date')); break;
         case 'retest-record': retestRecord(actionEl.getAttribute('data-id')); break;
+        case 'practice-type': practiceType(actionEl.getAttribute('data-type')); break;
+        case 'practice-date': practiceDate(actionEl.getAttribute('data-type'), actionEl.getAttribute('data-date')); break;
+        case 'practice-record': practiceRecord(actionEl.getAttribute('data-id')); break;
+        case 'practice-again':
+          flowPractice(App.lastBatchIds || [], App.lastBatchLabel || '加练', {
+            backHref: App.lastBackHref || '#/records', sourceIds: App.lastBatchSourceIds || []
+          });
+          break;
+        case 'retest-one': {
+          var rNo = parseInt(actionEl.getAttribute('data-no'), 10);
+          flowRetestList([rNo], '重测 · 单条', { backHref: location.hash, tag: '单词重测' });
+          break;
+        }
+        case 'practice-one': {
+          var pNo = parseInt(actionEl.getAttribute('data-no'), 10);
+          flowPractice([pNo], '加练 · 单条', { backHref: location.hash });
+          break;
+        }
+        case 'retest-pool': {
+          var rp = batchPools[actionEl.getAttribute('data-pool')];
+          if (rp) flowRetestList(rp.ids, rp.label, { backHref: rp.backHref || location.hash, sourceIds: rp.sourceIds || undefined, tag: rp.tag || '' });
+          break;
+        }
+        case 'practice-pool': {
+          var pp = batchPools[actionEl.getAttribute('data-pool')];
+          if (pp) flowPractice(pp.ids, pp.practiceLabel, { backHref: pp.backHref || location.hash, sourceIds: pp.sourceIds || undefined });
+          break;
+        }
+        case 'run-threshold-scan': runThresholdScan(); break;
+        case 'remove-mistake-key':
+          removeMistakeKey(actionEl.getAttribute('data-mkey'));
+          break;
+        case 'add-rank-to-wrongbook': {
+          var rIds = (App.rankIds || []).filter(isNum);
+          if (!rIds.length) { toast('当前榜单为空', 'bad'); break; }
+          var addedCnt = 0;
+          rIds.forEach(function (n) { if (!state.wrongBook.has(n)) { state.wrongBook.add(n); addedCnt++; } });
+          if (addedCnt) recordManaged('recite', rIds, '批量移入错词本');
+          touch();
+          render();
+          toast('已将 ' + addedCnt + ' 个新词加入错词本（原已在 ' + (rIds.length - addedCnt) + ' 个）', 'good');
+          break;
+        }
+        case 'toggle-sel-date': {
+          var sd = actionEl.getAttribute('data-date');
+          App.selDates[sd] = !App.selDates[sd];
+          refreshDateSelUI();
+          break;
+        }
+        case 'toggle-all-dates': {
+          var infoS = selectedDateInfo();
+          var totalDates = {};
+          state.records.forEach(function (r) { if (r.type === (App.selDatesType || '') && r.book === activeBookId()) totalDates[r.date] = 1; });
+          if (Object.keys(totalDates).length && infoS.dates.length === Object.keys(totalDates).length) {
+            App.selDates = {};
+          } else {
+            Object.keys(totalDates).forEach(function (d) { App.selDates[d] = true; });
+          }
+          refreshDateSelUI();
+          break;
+        }
+        case 'clear-sel-dates':
+          App.selDates = {};
+          refreshDateSelUI();
+          break;
+        case 'batch-retest-dates': batchRetestSelectedDates(false); break;
+        case 'batch-practice-dates': batchRetestSelectedDates(true); break;
+        case 'toggle-sel-rec': {
+          var rid = actionEl.getAttribute('data-id');
+          App.selRecs[rid] = !App.selRecs[rid];
+          refreshRecSelUI();
+          break;
+        }
+        case 'toggle-all-recs': {
+          var cardsNow = $$('.rec-card[data-rec-id]');
+          var allSelected = cardsNow.length > 0 && cardsNow.every(function (c) { return !!App.selRecs[c.getAttribute('data-rec-id')]; });
+          App.selRecs = {};
+          if (!allSelected) cardsNow.forEach(function (c) { App.selRecs[c.getAttribute('data-rec-id')] = true; });
+          refreshRecSelUI();
+          break;
+        }
+        case 'clear-sel-recs':
+          App.selRecs = {};
+          refreshRecSelUI();
+          break;
+        case 'batch-retest-recs': batchRetestSelectedRecs(false); break;
+        case 'batch-practice-recs': batchRetestSelectedRecs(true); break;
         case 'module-add': moduleAdd(actionEl.getAttribute('data-type')); break;
         case 'module-up': moduleMove(parseInt(actionEl.getAttribute('data-idx'), 10), -1); break;
         case 'module-down': moduleMove(parseInt(actionEl.getAttribute('data-idx'), 10), 1); break;
@@ -4969,6 +6242,10 @@
     studyUnits: studyUnits,
     playJudgeSfx: playJudgeSfx,
     speakWordAndWait: speakWordAndWait,
-    spellCompareHtml: spellCompareHtml
+    spellCompareHtml: spellCompareHtml,
+    computeRetestStats: computeRetestStats,
+    nextSeed: nextSeed,
+    shuffleWithSeed: shuffleWithSeed,
+    mistakeKeysFor: mistakeKeysFor
   };
 })();
