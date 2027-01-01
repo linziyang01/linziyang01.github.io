@@ -328,7 +328,6 @@
     slashed: ['已斩列表', '词库'],
     'wrong-rank': ['错词榜', '词库'],
     'wrong-book': ['错词本', '词库'],
-    'mistake-book': ['错题本', '词库'],
     records: ['学习记录', '数据'],
     export: ['导出生词', '数据'],
     settings: ['设置', '数据']
@@ -516,7 +515,6 @@
     unslashed: new Set(),
     recited: new Set(),
     wrongBook: new Set(),
-    mistakeBook: {},
     records: [],
     settings: { voice: false, voiceOffDefault: true, rate: 1, autoSpeak: true, onlineAudio: true, book: 'main', reviewDays: DEFAULT_REVIEW_DAYS.slice(), flows: defaultFlows() }
   };
@@ -569,8 +567,7 @@
 
   function defaultWrongAuto() {
     return {
-      wbEnabled: true, wbMinWrong: 2, wbMinRate: 50, wbOp: 'and', wbAutoRemove: false,
-      mbEnabled: true, mbMinWrong: 2, mbMinRate: 0, mbOp: 'and'
+      wbEnabled: true, wbMinWrong: 2, wbMinRate: 50, wbOp: 'and', wbAutoRemove: false
     };
   }
 
@@ -582,11 +579,7 @@
       wbMinWrong: clampInt(r.wbMinWrong, 1, 999, d.wbMinWrong),
       wbMinRate: clampInt(r.wbMinRate, 0, 100, d.wbMinRate),
       wbOp: r.wbOp === 'or' ? 'or' : 'and',
-      wbAutoRemove: r.wbAutoRemove === true,
-      mbEnabled: r.mbEnabled !== undefined ? !!r.mbEnabled : d.mbEnabled,
-      mbMinWrong: clampInt(r.mbMinWrong, 1, 999, d.mbMinWrong),
-      mbMinRate: clampInt(r.mbMinRate, 0, 100, d.mbMinRate),
-      mbOp: r.mbOp === 'or' ? 'or' : 'and'
+      wbAutoRemove: r.wbAutoRemove === true
     };
   }
 
@@ -594,29 +587,6 @@
     var out = new Set();
     var arr = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.keys(raw) : []);
     arr.forEach(function (v) { var n = Number(v); if (isNum(n)) out.add(n); });
-    return out;
-  }
-
-  function normalizeMistakeBook(raw) {
-    var out = {};
-    var list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.keys(raw).map(function (k) { return raw[k]; }) : []);
-    list.forEach(function (e) {
-      if (!e || typeof e !== 'object') return;
-      var no = Number(e.no);
-      if (!isNum(no)) return;
-      var kind = String(e.kind || '重测');
-      var key = no + '|' + kind;
-      out[key] = {
-        key: key, no: no, kind: kind,
-        wrong: clampInt(e.wrong, 0, 999999, 0),
-        pass: clampInt(e.pass, 0, 999999, 0),
-        lastRecordId: typeof e.lastRecordId === 'string' ? e.lastRecordId : '',
-        lastDate: typeof e.lastDate === 'string' ? e.lastDate : '',
-        lastTime: typeof e.lastTime === 'string' ? e.lastTime : '',
-        addedAt: typeof e.addedAt === 'string' ? e.addedAt : (e.lastDate || ''),
-        manual: !!e.manual
-      };
-    });
     return out;
   }
 
@@ -804,7 +774,6 @@
     state.unslashed = new Set((SEED.unslashed || []).filter(isNum));
     state.recited = new Set((SEED.recited || []).filter(isNum));
     state.wrongBook = new Set();
-    state.mistakeBook = {};
     state.records = normalizeRecords(SEED.records || []);
     state.settings = defaultSettings();
   }
@@ -824,7 +793,6 @@
       state.unslashed = new Set((d.unslashed || []).filter(isNum));
       state.recited = new Set((d.recited || []).filter(isNum));
       state.wrongBook = normalizeWrongSet(d.wrongBook);
-      state.mistakeBook = normalizeMistakeBook(d.mistakeBook);
       state.records = normalizeRecords(d.records || []);
       state.settings = normalizeSettings(d.settings || {});
       if (BOOKS[d.activeBook] && !(d.settings && d.settings.book)) state.settings.book = d.activeBook;
@@ -849,7 +817,6 @@
           unslashed: Array.from(state.unslashed).sort(function (a, b) { return a - b; }),
           recited: Array.from(state.recited).sort(function (a, b) { return a - b; }),
           wrongBook: Array.from(state.wrongBook).sort(function (a, b) { return a - b; }),
-          mistakeBook: state.mistakeBook,
           records: state.records,
           settings: state.settings
         }));
@@ -868,17 +835,16 @@
 
   /* ----------------------------- 派生数据 ----------------------------- */
 
-  /* ---------------- 错词榜统计 / 错词本 / 错题本自动阈值 ---------------- */
+  /* ---------------- 错词榜统计 / 错词本自动阈值 ---------------- */
 
   var retestStatsCache = null;
-  var lastAutoCollect = { wb: 0, mb: 0, wbRemoved: 0 };
+  var lastAutoCollect = { wb: 0, wbRemoved: 0 };
 
-  function resetAutoCollectInfo() { lastAutoCollect = { wb: 0, mb: 0, wbRemoved: 0 }; }
+  function resetAutoCollectInfo() { lastAutoCollect = { wb: 0, wbRemoved: 0 }; }
 
   function takeAutoCollectText() {
     var parts = [];
     if (lastAutoCollect.wb > 0) parts.push('错词本 +' + lastAutoCollect.wb + ' 词');
-    if (lastAutoCollect.mb > 0) parts.push('错题本 +' + lastAutoCollect.mb + ' 条');
     if (lastAutoCollect.wbRemoved > 0) parts.push('错词本自动移出 ' + lastAutoCollect.wbRemoved + ' 词');
     resetAutoCollectInfo();
     return parts.length ? ('阈值自动处理：' + parts.join('；') + '。') : '';
@@ -906,12 +872,12 @@
       r.ids.forEach(function (no) {
         if (!ITEM_MAP.has(no)) return;
         var it = byItem.get(no);
-        if (!it) { it = { pass: 0, fail: 0, total: 0, rate: 0 }; byItem.set(no, it); }
-        if (pass) it.pass++; else it.fail++;
+        if (!it) { it = { pass: 0, fail: 0, total: 0, rate: 0, lastRecordId: '', lastDate: '', lastTime: '', kinds: [] }; byItem.set(no, it); }
+        if (pass) it.pass++; else { it.fail++; it.lastRecordId = r.id; it.lastDate = r.date; it.lastTime = r.time; }
         it.total++;
         var key = no + '|' + kind;
         var kb = byKind.get(key);
-        if (!kb) { kb = { key: key, no: no, kind: kind, pass: 0, wrong: 0, total: 0, rate: 0, lastRecordId: '', lastDate: '', lastTime: '' }; byKind.set(key, kb); }
+        if (!kb) { kb = { key: key, no: no, kind: kind, pass: 0, wrong: 0, total: 0, rate: 0, lastRecordId: '', lastDate: '', lastTime: '' }; byKind.set(key, kb); it.kinds.push(kb); }
         if (pass) kb.pass++; else {
           kb.wrong++;
           kb.lastRecordId = r.id;
@@ -938,7 +904,6 @@
     retestStatsCache = null;
     var cfg = state.settings.wrongAuto || defaultWrongAuto();
     var st = computeRetestStats();
-    var kind = kindLabelForRecord(rec);
 
     rec.ids.forEach(function (no) {
       var ws = st.byItem.get(no);
@@ -949,32 +914,7 @@
         state.wrongBook.delete(no);
         lastAutoCollect.wbRemoved++;
       }
-
-      var key = no + '|' + kind;
-      var ks = st.byKind.get(key);
-      var inBook = Object.prototype.hasOwnProperty.call(state.mistakeBook, key);
-      if (inBook) {
-        var e = state.mistakeBook[key];
-        if (ks) { e.wrong = ks.wrong; e.pass = ks.pass; if (rec.type === 'retest_fail') { e.lastRecordId = rec.id; e.lastDate = rec.date; e.lastTime = rec.time; } }
-      } else if (ks && cfg.mbEnabled && hitThreshold(ks.wrong, ks.rate, cfg.mbMinWrong, cfg.mbMinRate, cfg.mbOp)) {
-        state.mistakeBook[key] = {
-          key: key, no: no, kind: kind, manual: false,
-          wrong: ks.wrong, pass: ks.pass,
-          lastRecordId: ks.lastRecordId || rec.id,
-          lastDate: ks.lastDate || rec.date,
-          lastTime: ks.lastTime || rec.time,
-          addedAt: rec.date + ' ' + rec.time
-        };
-        lastAutoCollect.mb++;
-      }
     });
-  }
-
-  function mistakeKeysFor(no) {
-    var out = [];
-    var mb = state.mistakeBook || {};
-    Object.keys(mb).forEach(function (k) { if (mb[k] && mb[k].no === no) out.push(k); });
-    return out;
   }
 
   /* 复习只认「背生词」记录本身（含旧版 learn）：每个词以最近一次真正背生词的日期为起点，
@@ -1694,7 +1634,6 @@
     slashed: viewSlashed,
     'wrong-rank': viewWrongRank,
     'wrong-book': viewWrongBook,
-    'mistake-book': viewMistakeBook,
     records: viewRecords,
     export: viewExport,
     settings: viewSettings
@@ -2061,8 +2000,7 @@
         actionCard('#/wordbook', 'i-book', 'green', '生词本', fmtNum(unslashed) + ' 条，查看/管理') +
         actionCard('#/slashed', 'i-check', 'red', '已斩列表', fmtNum(slashed) + ' 条，查看/管理') +
         actionCard('#/wrong-rank', 'i-chart', 'red', '错词榜', '按重测错误率排序') +
-        actionCard('#/wrong-book', 'i-book', 'blue', '错词本', fmtNum(state.wrongBook.size) + ' 词 · 阈值自动加入') +
-        actionCard('#/mistake-book', 'i-clip', 'cyan', '错题本', '按题型收录错题明细') +
+        actionCard('#/wrong-book', 'i-book', 'blue', '错词本', fmtNum(countActiveSet(state.wrongBook)) + ' 词 · 阈值自动加入') +
         actionCard('#/records', 'i-chart', '', '学习记录', '四大类 · 日期 · 记录') +
         actionCard('#/files', 'i-folder', 'cyan', '文件库', 'Markdown / LaTeX 在线浏览') +
       '</section>' +
@@ -2396,19 +2334,15 @@
     if (state.unslashed.has(no)) out += '<span class="status-chip book">生词本</span>';
     if (state.recited.has(no)) out += '<span class="status-chip recited">已背</span>';
     if (state.wrongBook && state.wrongBook.has(no)) out += '<span class="status-chip wrongbook">错词本</span>';
-    if (state.mistakeBook && mistakeInBook(no)) out += '<span class="status-chip mistakebook">错题本</span>';
     if (!out) out = '<span class="status-chip new">新词</span>';
     return out;
   }
-
-  function mistakeInBook(no) { return mistakeKeysFor(no).length > 0; }
 
   function manageButtonsHtml(no, opts) {
     var inBook = state.unslashed.has(no);
     var inSlash = state.slashed.has(no);
     var inRec = state.recited.has(no);
     var inWB = state.wrongBook.has(no);
-    var inMB = mistakeInBook(no);
     var showRetest = !(opts && opts.showRetest === false);
     return '<div class="mb-row">' +
       '<button type="button" class="mbtn' + (inBook ? ' is-on' : '') + '" data-action="manage" data-no="' + no +
@@ -2422,8 +2356,6 @@
       '<div class="mb-row mb-row-sub">' +
       '<button type="button" class="mbtn mbtn-wb' + (inWB ? ' is-on' : '') + '" data-action="manage" data-no="' + no +
         '" data-op="' + (inWB ? 'out-wrongbook' : 'to-wrongbook') + '">' + (inWB ? '移出错词本' : '移入错词本') + '</button>' +
-      '<button type="button" class="mbtn mbtn-mb' + (inMB ? ' is-on' : '') + '" data-action="manage" data-no="' + no +
-        '" data-op="' + (inMB ? 'out-mistake' : 'to-mistake') + '">' + (inMB ? '移出错题本' : '加入错题本') + '</button>' +
       (showRetest
         ? '<button type="button" class="mbtn mbtn-go" data-action="retest-one" data-no="' + no + '" title="单独重测此词">重测</button>' +
           '<button type="button" class="mbtn mbtn-go mbtn-prac" data-action="practice-one" data-no="' + no + '" title="按加练流程练习此词">加练</button>'
@@ -2830,19 +2762,15 @@
     );
   }
 
-  /* ---------------- 错词榜 / 错词本 / 错题本 ---------------- */
+  /* ---------------- 错词榜 / 错词本 ---------------- */
 
   var rankUI = { minFail: 1, sort: 'rate', q: '' };
 
   function wrongPagesNav(active) {
     var wbCount = activeItems().filter(function (it) { return state.wrongBook.has(it.no); }).length;
-    var mbCount = Object.keys(state.mistakeBook || {}).filter(function (k) {
-      var e = state.mistakeBook[k]; return e && itemInBook(e.no, activeBookId());
-    }).length;
     var tabs = [
       ['wrong-rank', '#/wrong-rank', '错词榜', '按重测错误率'],
-      ['wrong-book', '#/wrong-book', '错词本', wbCount + ' 词'],
-      ['mistake-book', '#/mistake-book', '错题本', mbCount + ' 条']
+      ['wrong-book', '#/wrong-book', '错词本', wbCount + ' 词']
     ];
     return '<div class="w-tabs">' + tabs.map(function (t) {
       return '<a class="w-tab' + (active === t[0] ? ' is-on' : '') + '" href="' + t[1] + '"><strong>' + t[2] + '</strong><small>' + esc(t[3]) + '</small></a>';
@@ -2955,93 +2883,140 @@
     if (qInp) qInp.addEventListener('input', function () { rankUI.q = qInp.value; refreshRankListOnly(); });
   }
 
+  var wrongBookUI = { sort: 'rate' };
+
+  function wbInfoExtra(no) {
+    var st = computeRetestStats();
+    var s = st.byItem.get(no);
+    if (!s) {
+      return '<div class="wb-info-extra"><div class="wb-last-line"><span class="small muted">手动收录 · 暂无重测统计数据</span></div></div>';
+    }
+    var pct = Math.round(s.rate * 10) / 10;
+    var h = '<div class="wb-info-extra">' +
+      '<div class="wr-stat-line">' +
+        '<span class="wr-rate">错误率 ' + pct.toFixed(1) + '%</span>' +
+        '<span class="wr-frac">错 ' + s.fail + ' / 共 ' + s.total + ' 次</span>' +
+        '<span class="wr-track"><i style="width:' + Math.max(3, s.rate) + '%"></i></span>' +
+      '</div>';
+    var kinds = (s.kinds || []).slice().sort(function (a, b) { return b.wrong - a.wrong || b.total - a.total; });
+    if (kinds.length) {
+      h += '<div class="wb-kind-chips">' + kinds.map(function (kb) {
+        return '<span class="kind-chip wb-kind-chip">' + esc(kb.kind) + ' 错' + kb.wrong + '/共' + kb.total + '</span>';
+      }).join('') + '</div>';
+    }
+    if (s.lastDate) {
+      h += '<div class="wb-last-line"><span>最近出错：' + esc(s.lastDate + ' ' + (s.lastTime || '')) + '</span>';
+      var r = s.lastRecordId ? recordById(s.lastRecordId) : null;
+      if (r) h += '<a class="source-link" href="#/records/' + r.type + '/' + r.date + '/' + encodeURIComponent(r.id) + '">来源 ' + esc(r.id) + '</a>';
+      h += '</div>';
+    }
+    return h + '</div>';
+  }
+
+  function wbOverviewHtml(items) {
+    var st = computeRetestStats();
+    var failSum = 0, totSum = 0, kindWrong = new Map();
+    items.forEach(function (it) {
+      var s = st.byItem.get(it.no);
+      if (!s) return;
+      failSum += s.fail;
+      totSum += s.total;
+      (s.kinds || []).forEach(function (kb) {
+        if (kb.wrong > 0) kindWrong.set(kb.kind, (kindWrong.get(kb.kind) || 0) + kb.wrong);
+      });
+    });
+    var rate = totSum ? (failSum / totSum * 100).toFixed(1) : '0.0';
+    var palette = ['#5fd4e8', '#f0b45c', '#c48cff', '#7be0ad', '#ff95a2', '#8ea6ff'];
+    var entries = Array.from(kindWrong.entries()).sort(function (a, b) { return b[1] - a[1]; });
+    var barHtml = '', legendHtml = '';
+    if (failSum > 0 && entries.length) {
+      entries.forEach(function (kv, i) {
+        var w = Math.max(1.5, kv[1] / failSum * 100);
+        barHtml += '<i style="width:' + w.toFixed(2) + '%;background:' + palette[i % palette.length] + '"></i>';
+        legendHtml += '<span class="wb-legend-item"><b style="background:' + palette[i % palette.length] + '"></b>' + esc(kv[0]) + ' ' + kv[1] + ' 次</span>';
+      });
+    }
+    return '<div class="panel wb-overview">' +
+      '<div class="wb-sum-grid">' +
+        '<div class="wb-sum-tile"><span>本词书错词</span><strong>' + items.length + '</strong></div>' +
+        '<div class="wb-sum-tile"><span>累计重测出错</span><strong>' + failSum + '<small> 次</small></strong></div>' +
+        '<div class="wb-sum-tile"><span>整体重测错误率</span><strong class="wrong-num">' + rate + '<small>%</small></strong></div>' +
+      '</div>' +
+      (barHtml
+        ? '<div class="wb-dist"><div class="wb-dist-bar">' + barHtml + '</div><div class="wb-legend">' + legendHtml + '</div></div>'
+        : '<p class="small muted" style="margin:10px 0 0">暂无这些错词的重测统计；重测或期末测试后这里会自动汇总各来源的出错分布。</p>') +
+    '</div>';
+  }
+
+  function sortedWrongBookItems(items) {
+    var st = computeRetestStats();
+    var arr = items.slice();
+    arr.sort(function (a, b) {
+      var sa = st.byItem.get(a.no), sb = st.byItem.get(b.no);
+      if (wrongBookUI.sort === 'fail') {
+        var fa = sa ? sa.fail : 0, fb = sb ? sb.fail : 0;
+        if (fa !== fb) return fb - fa;
+        return (sb ? sb.rate : 0) - (sa ? sa.rate : 0);
+      }
+      if (wrongBookUI.sort === 'recent') {
+        var ta = sa && sa.lastDate ? (sa.lastDate + ' ' + sa.lastTime) : '';
+        var tb = sb && sb.lastDate ? (sb.lastDate + ' ' + sb.lastTime) : '';
+        return tb.localeCompare(ta) || ((sb ? sb.fail : 0) - (sa ? sa.fail : 0));
+      }
+      var ra = sa ? sa.rate : -1, rb = sb ? sb.rate : -1;
+      return rb - ra || ((sb ? sb.fail : 0) - (sa ? sa.fail : 0));
+    });
+    return arr;
+  }
+
+  function renderWrongBookList() {
+    var wrap = document.getElementById('wb-list-wrap');
+    if (!wrap) return;
+    var input = document.getElementById('word-search');
+    var keepQ = input ? input.value : '';
+    var items = activeItems().filter(function (it) { return state.wrongBook.has(it.no); });
+    var sorted = sortedWrongBookItems(items);
+    var unit = bookUnit(activeBookId());
+    var cfg = state.settings.wrongAuto || defaultWrongAuto();
+    wrap.innerHTML = sorted.length
+      ? manageListHtml(sorted, { showRetest: true, infoExtra: wbInfoExtra })
+      : '<div class="panel empty" style="border-radius:14px"><h2>错词本是空的</h2><p>当前自动规则：错误次数 ' + (cfg.wbOp === 'and' ? '且' : '或') + ' 错误率达到阈值时自动加入（可在下方或设置页调整）。也可在错词榜或任何词表后点「移入错词本」手动收录。</p></div>';
+    App.pendingSearch = keepQ;
+    bindManageSearch();
+  }
+
   function viewWrongBook() {
-    var book = activeBookId();
-    var unit = bookUnit(book);
     var items = activeItems().filter(function (it) { return state.wrongBook.has(it.no); });
     var ids = items.map(function (it) { return it.no; });
+    var unit = bookUnit(activeBookId());
     var cfg = state.settings.wrongAuto || defaultWrongAuto();
 
-    var body = items.length
-      ? manageListHtml(items, { showRetest: true })
-      : '<div class="panel empty" style="border-radius:14px"><h2>错词本是空的</h2><p>当前自动规则：错误次数 ' + (cfg.wbOp === 'and' ? '且' : '或') + ' 错误率达到阈值时自动加入（可在下方或设置页调整）。也可在错词榜或任何词表后点「移入错词本」手动收录。</p></div>';
-
     setView(
-      pageHead('错词本', '按「词 / 词组」去重收录的错词集合，支持全部管理操作、重测和加练。移出后行会保留并原地标注，刷新页面后更新列表。') +
+      pageHead('错词本', '按「词 / 词组」去重收录错词，并汇总每个词的重测错误率、各来源题型错误分布、最近出错时间与来源记录链接；支持管理、重测和加练。') +
       wrongPagesNav('wrong-book') +
+      wbOverviewHtml(items) +
       '<div class="panel wrong-toolbar-bar">' +
         '<div class="wtb-btns">' +
           poolBtnHtml(ids, 'retest', '重测错词本（' + ids.length + ' ' + unit + '）', { backHref: '#/wrong-book', tag: '错词本重测' }) +
           poolBtnHtml(ids, 'practice', '加练错词本', { backHref: '#/wrong-book' }) +
+          '<label class="wr-field wb-sort-field">排序 <select id="wb-sort">' +
+            '<option value="rate"' + (wrongBookUI.sort === 'rate' ? ' selected' : '') + '>重测错误率从高到低</option>' +
+            '<option value="fail"' + (wrongBookUI.sort === 'fail' ? ' selected' : '') + '>错误次数从多到少</option>' +
+            '<option value="recent"' + (wrongBookUI.sort === 'recent' ? ' selected' : '') + '>最近出错时间从新到旧</option>' +
+          '</select></label>' +
           '<a class="btn btn-ghost btn-sm" href="#/settings">设置自动阈值</a>' +
         '</div>' +
         '<p class="small muted" style="margin:8px 0 0">当前自动加入：' + (cfg.wbEnabled ? '开启（错 ≥ ' + cfg.wbMinWrong + ' 次 ' + (cfg.wbOp === 'and' ? '且' : '或') + ' 错误率 ≥ ' + cfg.wbMinRate + '%）' : '关闭') +
-          ' · 答对自动移出：' + (cfg.wbAutoRemove ? '开启' : '关闭') + '</p>' +
+          ' · 答对自动移出：' + (cfg.wbAutoRemove ? '开启' : '关闭') + ' · 移出后行原地标注，刷新后更新列表</p>' +
       '</div>' +
-      body
+      '<div id="wb-list-wrap"></div>'
     );
-    bindManageSearch();
-  }
-
-  function mistakeSourceLinkHtml(e) {
-    if (!e.lastRecordId) return '';
-    var r = recordById(e.lastRecordId);
-    if (!r) return '<div class="rec-source">最近记录编号：' + esc(e.lastRecordId) + '（记录可能已删除）</div>';
-    return '<div class="rec-source">最近来源：<a class="source-link" href="#/records/' + r.type + '/' + r.date + '/' + encodeURIComponent(r.id) + '">' + esc(r.id) + '</a></div>';
-  }
-
-  function viewMistakeBook() {
-    var book = activeBookId();
-    var unit = bookUnit(book);
-    var mb = state.mistakeBook || {};
-    var st = computeRetestStats();
-    var entries = Object.keys(mb).map(function (k) { return mb[k]; }).filter(function (e) {
-      return e && isNum(e.no) && itemInBook(e.no, book);
+    renderWrongBookList();
+    var sortSel = document.getElementById('wb-sort');
+    if (sortSel) sortSel.addEventListener('change', function () {
+      wrongBookUI.sort = sortSel.value;
+      renderWrongBookList();
     });
-    entries.sort(function (a, b) {
-      return String(b.lastDate + ' ' + b.lastTime).localeCompare(String(a.lastDate + ' ' + a.lastTime));
-    });
-    var allNos = uniqueValidIds(entries.map(function (e) { return e.no; }));
-    var cfg = state.settings.wrongAuto || defaultWrongAuto();
-
-    var cardsHtml = entries.length ? entries.map(function (e) {
-      var it = ITEM_MAP.get(e.no);
-      var ks = st.byKind.get(e.key);
-      var wrong = ks ? ks.wrong : e.wrong, pass = ks ? ks.pass : e.pass, tot = wrong + pass;
-      var rate = tot ? (wrong / tot * 100).toFixed(1) : '0.0';
-      return '<div class="panel mistake-card" data-mkey="' + esc(e.key) + '">' +
-        '<div class="mistake-top">' +
-          '<span class="kind-chip">' + esc(e.kind) + '</span>' +
-          '<span class="mistake-live-tags">' + itemBadgesHtml(e.no) + '</span>' +
-          '<div class="mistake-actions">' +
-            '<button type="button" class="btn btn-soft btn-sm" data-action="retest-one" data-no="' + e.no + '">重测此题</button>' +
-            '<button type="button" class="btn btn-practice btn-sm" data-action="practice-one" data-no="' + e.no + '">加练此题</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" data-action="remove-mistake-key" data-mkey="' + esc(e.key) + '">移出本条错题</button>' +
-          '</div>' +
-        '</div>' +
-        '<div class="mistake-item">' + itemBriefHtml(it) + '</div>' +
-        '<div class="mistake-meta">' +
-          '<span>该题型累计：错 <b>' + wrong + '</b> / 共 <b>' + tot + '</b> 次 · 错误率 <b class="wrong-num">' + rate + '%</b></span>' +
-          (e.lastDate ? '<span>最近出错：' + esc(e.lastDate) + ' ' + esc(e.lastTime || '') + '</span>' : '<span>手动收录</span>') +
-        '</div>' +
-        mistakeSourceLinkHtml(e) +
-      '</div>';
-    }).join('') : '<div class="panel empty" style="border-radius:14px"><h2>错题本是空的</h2><p>错题本按「词 × 题型/来源」记录错题明细（如某词的期末测试、复习、重测）。当前自动规则：' +
-      (cfg.mbEnabled ? '错 ≥ ' + cfg.mbMinWrong + ' 次 ' + (cfg.mbOp === 'and' ? '且' : '或') + ' 错误率 ≥ ' + cfg.mbMinRate + '%' : '已关闭自动加入') + '，也可在任意词表手动加入。</p></div>';
-
-    setView(
-      pageHead('错题本', '按「词 × 错题来源/题型」收纳错题明细，保留最近出错时间与来源记录超链接；每条错题可单独重测、加练或移出。') +
-      wrongPagesNav('mistake-book') +
-      '<div class="panel wrong-toolbar-bar">' +
-        '<div class="wtb-btns">' +
-          poolBtnHtml(allNos, 'retest', '重测错题本（' + allNos.length + ' ' + unit + '去重）', { backHref: '#/mistake-book', tag: '错题本重测' }) +
-          poolBtnHtml(allNos, 'practice', '加练错题本', { backHref: '#/mistake-book' }) +
-          '<a class="btn btn-ghost btn-sm" href="#/settings">设置自动阈值</a>' +
-        '</div>' +
-        '<p class="small muted" style="margin:8px 0 0">与错词本的区别：错词本按「词」去重（一个词一条），错题本按「词 × 题型/来源」分开（同一词的重测错题、期末测试错题、复习错题各自成条，方便对照薄弱场景）。</p>' +
-      '</div>' +
-      '<div class="mistake-list">' + cardsHtml + '</div>'
-    );
   }
 
   /* ----------------------------- 导出 ----------------------------- */
@@ -3299,7 +3274,7 @@
       return '<option value="and"' + (cur === 'and' ? ' selected' : '') + '>同时满足（且）</option>' +
              '<option value="or"' + (cur === 'or' ? ' selected' : '') + '>满足其一（或）</option>';
     };
-    return '<h2>错词本 / 错题本 · 自动加入阈值</h2>' +
+    return '<h2>错词本 · 自动加入阈值</h2>' +
       '<p>每次产生新的「重测通过 / 重测不会」记录时按阈值自动收录。错误次数与错误率可以同时设置，并可选「同时满足（且）」或「满足其一（或）」。手动增删管理始终可用。</p>' +
       '<div class="wa-grid">' +
         '<div class="wa-box">' +
@@ -3313,17 +3288,6 @@
           '</div>' +
           '<div class="setting-row" style="padding:8px 0 0;border:0"><div class="setting-copy"><strong style="font-size:12.5px">重测答对后自动移出错词本</strong></div>' + waSwitch('wa-wb-autorem', c.wbAutoRemove, '答对自动移出错词本') + '</div>' +
         '</div>' +
-        '<div class="wa-box">' +
-          '<div class="wa-box-head"><strong>错题本自动加入</strong>' + waSwitch('wa-mb-enabled', c.mbEnabled, '错题本自动加入开关') + '</div>' +
-          '<div class="wa-row">' +
-            '<label class="wa-num">该题型错误 ≥ <input type="number" id="wa-mb-minw" min="1" max="999" value="' + c.mbMinWrong + '"></label>' +
-            '<select id="wa-mb-op" class="wa-op">' + opOpts(c.mbOp) + '</select>' +
-          '</div>' +
-          '<div class="wa-row">' +
-            '<label class="wa-num">该题型错误率 ≥ <input type="number" id="wa-mb-minr" min="0" max="100" value="' + c.mbMinRate + '"> %</label>' +
-          '</div>' +
-          '<p class="small muted" style="margin:10px 0 0">按「词 × 来源题型」分别判断（如期末测试、复习、重测各自独立统计）。</p>' +
-        '</div>' +
       '</div>' +
       '<p class="small" id="wa-preview" style="margin-top:12px;color:var(--accent)">' + esc(wrongAutoPreviewText()) + '</p>' +
       '<div class="setting-actions" style="margin-top:10px">' +
@@ -3335,16 +3299,12 @@
   function wrongAutoPreviewText() {
     var c = state.settings.wrongAuto || defaultWrongAuto();
     var st = computeRetestStats();
-    var wbHit = 0, mbHit = 0;
+    var wbHit = 0;
     activeItems().forEach(function (it) {
       var ws = st.byItem.get(it.no);
       if (c.wbEnabled && ws && hitThreshold(ws.fail, ws.rate, c.wbMinWrong, c.wbMinRate, c.wbOp) && !state.wrongBook.has(it.no)) wbHit++;
     });
-    st.byKind.forEach(function (ks) {
-      if (!itemInBook(ks.no, activeBookId())) return;
-      if (c.mbEnabled && !state.mistakeBook[ks.key] && hitThreshold(ks.wrong, ks.rate, c.mbMinWrong, c.mbMinRate, c.mbOp)) mbHit++;
-    });
-    return '规则测算：当前词书还有 ' + wbHit + ' 个词符合错词本阈值、' + mbHit + ' 条错题符合错题本阈值（点下方按钮可立即补录，或等新测试自动加入）。';
+    return '规则测算：当前词书还有 ' + wbHit + ' 个词符合错词本阈值（点下方按钮可立即补录，或等新测试自动加入）。';
   }
 
   function bindWrongAutoSettings() {
@@ -3371,7 +3331,6 @@
     }
     bindSwitch('wa-wb-enabled', 'wbEnabled');
     bindSwitch('wa-wb-autorem', 'wbAutoRemove');
-    bindSwitch('wa-mb-enabled', 'mbEnabled');
 
     function bindNum(id, key, min, max) {
       var el = document.getElementById(id);
@@ -3391,8 +3350,6 @@
     }
     bindNum('wa-wb-minw', 'wbMinWrong', 1, 999);
     bindNum('wa-wb-minr', 'wbMinRate', 0, 100);
-    bindNum('wa-mb-minw', 'mbMinWrong', 1, 999);
-    bindNum('wa-mb-minr', 'mbMinRate', 0, 100);
 
     function bindOp(id, key) {
       var el = document.getElementById(id);
@@ -3405,32 +3362,21 @@
       });
     }
     bindOp('wa-wb-op', 'wbOp');
-    bindOp('wa-mb-op', 'mbOp');
   }
 
   function runThresholdScan() {
     var st = computeRetestStats();
     var cfg = state.settings.wrongAuto || defaultWrongAuto();
-    var wbAdded = 0, mbAdded = 0, touchedNos = [];
+    var wbAdded = 0, touchedNos = [];
     st.byItem.forEach(function (ws, no) {
       if (cfg.wbEnabled && hitThreshold(ws.fail, ws.rate, cfg.wbMinWrong, cfg.wbMinRate, cfg.wbOp) && !state.wrongBook.has(no)) {
         state.wrongBook.add(no); wbAdded++; touchedNos.push(no);
       }
     });
-    st.byKind.forEach(function (ks, key) {
-      if (cfg.mbEnabled && !state.mistakeBook[key] && hitThreshold(ks.wrong, ks.rate, cfg.mbMinWrong, cfg.mbMinRate, cfg.mbOp)) {
-        state.mistakeBook[key] = {
-          key: key, no: ks.no, kind: ks.kind, manual: false,
-          wrong: ks.wrong, pass: ks.pass, lastRecordId: ks.lastRecordId, lastDate: ks.lastDate, lastTime: ks.lastTime,
-          addedAt: todayISO() + ' ' + nowTime()
-        };
-        mbAdded++;
-      }
-    });
     if (touchedNos.length) recordManaged('recite', touchedNos, '按阈值补录错词本');
     touch();
     if (parseRoute().name === 'settings') viewSettings();
-    toast('阈值补录完成：错词本 +' + wbAdded + ' 词，错题本 +' + mbAdded + ' 条', 'good');
+    toast('阈值补录完成：错词本 +' + wbAdded + ' 词', 'good');
   }
 
   function moduleCardHtml(m, idx, total) {
@@ -4565,7 +4511,6 @@
     if (state.unslashed.has(no)) parts.push('生词本');
     if (state.recited.has(no)) parts.push('已背');
     if (state.wrongBook.has(no)) parts.push('错词本');
-    if (mistakeInBook(no)) parts.push('错题本');
     return parts.length ? parts.join(' / ') : '未分类';
   }
 
@@ -4599,20 +4544,7 @@
       if (!state.wrongBook.has(no)) { state.wrongBook.add(no); changed = true; label = '移入错词本'; recType = 'recite'; }
     } else if (op === 'out-wrongbook') {
       if (state.wrongBook.has(no)) { state.wrongBook.delete(no); changed = true; label = '移出错词本'; recType = 'recite'; }
-    } else if (op === 'to-mistake') {
-      if (!mistakeInBook(no)) {
-        var mws = computeRetestStats().byItem.get(no) || { fail: 0, pass: 0 };
-        var mkey = no + '|手动收录';
-        state.mistakeBook[mkey] = { key: mkey, no: no, kind: '手动收录', wrong: mws.fail, pass: mws.pass, lastRecordId: '', lastDate: todayISO(), lastTime: nowTime(), addedAt: todayISO() + ' ' + nowTime(), manual: true };
-        changed = true; label = '加入错题本'; recType = 'retest_fail';
-      }
-    } else if (op === 'out-mistake') {
-      var mks = mistakeKeysFor(no);
-      if (mks.length) {
-        mks.forEach(function (k) { delete state.mistakeBook[k]; });
-        changed = true; label = '移出错题本'; recType = 'retest_fail';
-      }
-    } else if (op === 'to-book') {
+        } else if (op === 'to-book') {
       if (!inBook) {
         state.unslashed.add(no);
         state.slashed.delete(no);
@@ -4666,28 +4598,6 @@
     if (Math.abs((window.scrollY || window.pageYOffset || 0) - keepY) > 1) {
       window.scrollTo(0, keepY);
     }
-  }
-
-  function removeMistakeKey(key) {
-    var e = state.mistakeBook[key];
-    if (!e) return;
-    delete state.mistakeBook[key];
-    recordManaged('retest_fail', [e.no], '移出单条错题');
-    touch();
-    var card = null;
-    /* 优先按 data-mkey 精确匹配（不用 CSS.escape 以免旧浏览器不支持） */
-    var cards = document.querySelectorAll('.mistake-card');
-    for (var i = 0; i < cards.length; i++) {
-      if (cards[i].getAttribute('data-mkey') === key) { card = cards[i]; break; }
-    }
-    if (card) {
-      card.classList.add('is-managed');
-      var badges = card.querySelector('.mistake-live-tags');
-      if (badges) badges.innerHTML = itemBadgesHtml(e.no) + '<span class="manage-change">已移出本条错题（' + esc(e.kind) + '）</span>';
-      var btn = card.querySelector('[data-action="remove-mistake-key"]');
-      if (btn) btn.disabled = true;
-    }
-    toast('已移出本条错题', 'good');
   }
 
   /* ----------------------------- 任务引擎 ----------------------------- */
@@ -5645,7 +5555,6 @@
       unslashed: Array.from(state.unslashed).sort(function (a, b) { return a - b; }),
       recited: Array.from(state.recited).sort(function (a, b) { return a - b; }),
       wrongBook: Array.from(state.wrongBook).sort(function (a, b) { return a - b; }),
-      mistakeBook: state.mistakeBook,
       records: state.records,
       settings: state.settings
     }, null, 2);
@@ -5677,7 +5586,6 @@
       unslashed: new Set((d.unslashed || []).filter(isNum)),
       recited: new Set((d.recited || []).filter(isNum)),
       wrongBook: normalizeWrongSet(d.wrongBook),
-      mistakeBook: normalizeMistakeBook(d.mistakeBook),
       records: normalizeRecords(d.records || []),
       settings: settings
     };
@@ -5689,7 +5597,6 @@
     state.unslashed = p.unslashed;
     state.recited = p.recited;
     state.wrongBook = p.wrongBook;
-    state.mistakeBook = p.mistakeBook;
     state.records = p.records;
     state.settings = p.settings;
     App.pendingSearch = '';
@@ -5886,7 +5793,6 @@
     state.unslashed.clear();
     state.recited.clear();
     state.wrongBook.clear();
-    state.mistakeBook = {};
     state.records = [];
     state.settings = defaultSettings();
     touch();
@@ -5981,9 +5887,6 @@
           break;
         }
         case 'run-threshold-scan': runThresholdScan(); break;
-        case 'remove-mistake-key':
-          removeMistakeKey(actionEl.getAttribute('data-mkey'));
-          break;
         case 'add-rank-to-wrongbook': {
           var rIds = (App.rankIds || []).filter(isNum);
           if (!rIds.length) { toast('当前榜单为空', 'bad'); break; }
@@ -6245,7 +6148,6 @@
     spellCompareHtml: spellCompareHtml,
     computeRetestStats: computeRetestStats,
     nextSeed: nextSeed,
-    shuffleWithSeed: shuffleWithSeed,
-    mistakeKeysFor: mistakeKeysFor
+    shuffleWithSeed: shuffleWithSeed
   };
 })();

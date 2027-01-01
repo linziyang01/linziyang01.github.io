@@ -49,5 +49,11 @@ window.BOOK_CONFIG = [
     desc: '229 条高考英语易错短语，全部不捆绑、按单词处理', unit: '条',
     words: false, phrases: false,
     wordBanks: [{ key: 'exam', idBase: 42001 }]
+  },
+  {
+    id: 'cet6', name: '六级词汇', short: '六级',
+    desc: '大学英语六级词汇乱序版剔除 3500 重叠词，共 1,596 词', unit: '词',
+    words: false, phrases: false,
+    wordBanks: [{ key: 'cet6', idBase: 43001 }]
   }
 ];
